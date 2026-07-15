@@ -80,16 +80,51 @@ function generateSkus(count, seed = 42) {
   return skus;
 }
 
+// Matches column headers loosely (case/space/underscore/hyphen-insensitive,
+// exact match preferred, substring match as a fallback) so real-world
+// exports -- e.g. "StockCode", "Quantity" -- map onto the fields we need
+// without the user having to rename their columns first.
+const SKU_ID_SYNONYMS = ["sku", "productid", "itemid", "product", "id", "stockcode", "skuid", "upc", "asin"];
+const SKU_VELOCITY_SYNONYMS = ["ordercount", "orders", "frequency", "velocity", "qty", "count", "quantity", "units", "unitssold", "salesqty"];
+
+function normalizeHeader(h) {
+  return h.toLowerCase().replace(/[\s_-]/g, "");
+}
+
+function findBestColumn(columns, synonyms) {
+  const normalized = columns.map((c) => ({ original: c, norm: normalizeHeader(c) }));
+  for (const syn of synonyms) {
+    const hit = normalized.find((c) => c.norm === syn);
+    if (hit) return hit.original;
+  }
+  for (const syn of synonyms) {
+    const hit = normalized.find((c) => c.norm.includes(syn));
+    if (hit) return hit.original;
+  }
+  return null;
+}
+
 function parseUploadedSkus(rows) {
-  // Accepts common column names for an id and a frequency/count field
-  const idKeys = ["sku", "product_id", "item_id", "product", "id"];
-  const velKeys = ["order_count", "orders", "frequency", "velocity", "qty", "count"];
-  const idCol = Object.keys(rows[0] || {}).find((c) => idKeys.includes(c.toLowerCase()));
-  const velCol = Object.keys(rows[0] || {}).find((c) => velKeys.includes(c.toLowerCase()));
-  if (!idCol || !velCol) return null;
-  const skus = rows
-    .filter((r) => r[idCol] && r[velCol])
-    .map((r) => ({ id: String(r[idCol]), velocity: Number(r[velCol]) || 1 }));
+  if (!rows.length) return null;
+  const columns = Object.keys(rows[0]);
+  const idCol = findBestColumn(columns, SKU_ID_SYNONYMS);
+  const velCol = findBestColumn(columns, SKU_VELOCITY_SYNONYMS);
+  if (!idCol) return null;
+
+  // Sums by id rather than taking rows at face value, so raw transaction-
+  // level exports (one row per order line, repeated ids) get totaled into
+  // one velocity figure per SKU instead of one artificially-low entry per
+  // row. Files that are already one-row-per-SKU aggregate to themselves.
+  const totals = new Map();
+  for (const r of rows) {
+    const id = r[idCol];
+    if (!id) continue;
+    const amount = velCol ? Number(r[velCol]) : NaN;
+    const inc = Number.isFinite(amount) ? amount : 1;
+    totals.set(String(id), (totals.get(String(id)) || 0) + inc);
+  }
+
+  const skus = [...totals.entries()].map(([id, total]) => ({ id, velocity: Math.max(1, Math.round(total)) }));
   return skus.length ? skus : null;
 }
 
@@ -189,6 +224,7 @@ export default function Simulator({ user }) {
   const [skus, setSkus] = useState(null);
   const [skuFileName, setSkuFileName] = useState(null);
   const [skuError, setSkuError] = useState(null);
+  const [skuParsing, setSkuParsing] = useState(false);
 
   const [layoutSource, setLayoutSource] = useState("default"); // default | builder | upload
   const [layout, setLayout] = useState(null);
@@ -239,19 +275,25 @@ export default function Simulator({ user }) {
     const file = e.target.files?.[0];
     if (!file) return;
     setSkuError(null);
+    setSkuParsing(true);
     Papa.parse(file, {
       header: true,
       skipEmptyLines: true,
+      worker: true, // keeps the UI responsive while parsing large exports (e.g. raw transaction-level CSVs)
       complete: (res) => {
+        setSkuParsing(false);
         const parsed = parseUploadedSkus(res.data);
         if (!parsed) {
-          setSkuError("Couldn't find recognizable columns. Include a SKU/product id column and an order count or velocity column.");
+          setSkuError("Couldn't find a SKU/product id column. Common names like sku, product_id, or StockCode are recognized automatically.");
           return;
         }
         setSkus(parsed);
         setSkuFileName(file.name);
       },
-      error: () => setSkuError("Couldn't read that file."),
+      error: () => {
+        setSkuParsing(false);
+        setSkuError("Couldn't read that file.");
+      },
     });
   }
 
@@ -361,9 +403,13 @@ export default function Simulator({ user }) {
               {skuSource === "upload" && (
                 <div>
                   <div className={`upload-zone ${skuFileName ? "has-file" : ""}`}>
-                    {skuFileName ? `Loaded: ${skuFileName} (${skus?.length.toLocaleString()} SKUs)` : "CSV with a SKU/product id column and an order count, frequency, or velocity column."}
+                    {skuParsing
+                      ? "Parsing…"
+                      : skuFileName
+                      ? `Loaded: ${skuFileName} (${skus?.length.toLocaleString()} SKUs)`
+                      : "CSV with a SKU/product id column (e.g. sku, product_id, StockCode) and optionally a quantity/order-count column. Raw transaction-level exports work too — repeated SKUs are totaled automatically."}
                     <div style={{ marginTop: 10 }}>
-                      <button className="btn" onClick={() => skuFileRef.current?.click()}>Choose file</button>
+                      <button className="btn" onClick={() => skuFileRef.current?.click()} disabled={skuParsing}>Choose file</button>
                       <input ref={skuFileRef} type="file" accept=".csv" style={{ display: "none" }} onChange={handleSkuUpload} />
                     </div>
                   </div>
