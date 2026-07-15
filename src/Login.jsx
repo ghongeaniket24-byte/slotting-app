@@ -7,7 +7,10 @@ export function LoginBar({ user }) {
 
   async function handleLogin(e) {
     e.preventDefault();
-    const { error } = await supabase.auth.signInWithOtp({ email });
+    const { error } = await supabase.auth.signInWithOtp({
+      email,
+      options: { emailRedirectTo: window.location.href },
+    });
     if (!error) setSent(true);
   }
 
