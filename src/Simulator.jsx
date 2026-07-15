@@ -3,6 +3,7 @@ import {
   BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Cell, LabelList
 } from "recharts";
 import Papa from "papaparse";
+import * as XLSX from "xlsx";
 import { Package, Warehouse, Upload, Play, ChevronRight, ChevronLeft, Gauge, History, TrendingDown, Sparkles, AlertTriangle, Check } from "lucide-react";
 import { storage } from "./storage.js";
 import { logSimulationRun } from "./analyticsClient.js";
@@ -163,6 +164,30 @@ function parseUploadedLayout(rows) {
   return locations.length ? locations : null;
 }
 
+// Reads a .csv (via papaparse, off the main thread for large files) or
+// .xlsx/.xls (via SheetJS) into a plain array of row objects, so the
+// column-matching logic above doesn't need to care which format the user
+// exported from.
+function parseSpreadsheetFile(file) {
+  const isExcel = /\.(xlsx|xls)$/i.test(file.name);
+  if (isExcel) {
+    return file.arrayBuffer().then((buf) => {
+      const workbook = XLSX.read(buf, { type: "array" });
+      const sheet = workbook.Sheets[workbook.SheetNames[0]];
+      return XLSX.utils.sheet_to_json(sheet, { defval: "" });
+    });
+  }
+  return new Promise((resolve, reject) => {
+    Papa.parse(file, {
+      header: true,
+      skipEmptyLines: true,
+      worker: true,
+      complete: (res) => resolve(res.data),
+      error: reject,
+    });
+  });
+}
+
 // ---------------------------------------------------------------------------
 // Optimization: baseline (generic/arbitrary putaway) vs velocity-weighted
 // assignment. Cost = sum(order_velocity * travel_distance) — a standard
@@ -230,6 +255,7 @@ export default function Simulator({ user }) {
   const [layout, setLayout] = useState(null);
   const [layoutFileName, setLayoutFileName] = useState(null);
   const [layoutError, setLayoutError] = useState(null);
+  const [layoutParsing, setLayoutParsing] = useState(false);
   const [builderAisles, setBuilderAisles] = useState(TIERS.mid.aisles);
   const [builderBins, setBuilderBins] = useState(TIERS.mid.binsPerAisle);
   const [builderDocks, setBuilderDocks] = useState(TIERS.mid.dockCount);
@@ -276,45 +302,43 @@ export default function Simulator({ user }) {
     if (!file) return;
     setSkuError(null);
     setSkuParsing(true);
-    Papa.parse(file, {
-      header: true,
-      skipEmptyLines: true,
-      worker: true, // keeps the UI responsive while parsing large exports (e.g. raw transaction-level CSVs)
-      complete: (res) => {
+    parseSpreadsheetFile(file)
+      .then((rows) => {
         setSkuParsing(false);
-        const parsed = parseUploadedSkus(res.data);
+        const parsed = parseUploadedSkus(rows);
         if (!parsed) {
           setSkuError("Couldn't find a SKU/product id column. Common names like sku, product_id, or StockCode are recognized automatically.");
           return;
         }
         setSkus(parsed);
         setSkuFileName(file.name);
-      },
-      error: () => {
+      })
+      .catch(() => {
         setSkuParsing(false);
         setSkuError("Couldn't read that file.");
-      },
-    });
+      });
   }
 
   function handleLayoutUpload(e) {
     const file = e.target.files?.[0];
     if (!file) return;
     setLayoutError(null);
-    Papa.parse(file, {
-      header: true,
-      skipEmptyLines: true,
-      complete: (res) => {
-        const parsed = parseUploadedLayout(res.data);
+    setLayoutParsing(true);
+    parseSpreadsheetFile(file)
+      .then((rows) => {
+        setLayoutParsing(false);
+        const parsed = parseUploadedLayout(rows);
         if (!parsed) {
           setLayoutError("Couldn't find a location id column. Include location_id, and optionally aisle, bin, distance.");
           return;
         }
         setLayout(parsed);
         setLayoutFileName(file.name);
-      },
-      error: () => setLayoutError("Couldn't read that file."),
-    });
+      })
+      .catch(() => {
+        setLayoutParsing(false);
+        setLayoutError("Couldn't read that file.");
+      });
   }
 
   async function runSimulation() {
@@ -407,10 +431,10 @@ export default function Simulator({ user }) {
                       ? "Parsing…"
                       : skuFileName
                       ? `Loaded: ${skuFileName} (${skus?.length.toLocaleString()} SKUs)`
-                      : "CSV with a SKU/product id column (e.g. sku, product_id, StockCode) and optionally a quantity/order-count column. Raw transaction-level exports work too — repeated SKUs are totaled automatically."}
+                      : "CSV or Excel (.xlsx) with a SKU/product id column (e.g. sku, product_id, StockCode) and optionally a quantity/order-count column. Raw transaction-level exports work too — repeated SKUs are totaled automatically."}
                     <div style={{ marginTop: 10 }}>
                       <button className="btn" onClick={() => skuFileRef.current?.click()} disabled={skuParsing}>Choose file</button>
-                      <input ref={skuFileRef} type="file" accept=".csv" style={{ display: "none" }} onChange={handleSkuUpload} />
+                      <input ref={skuFileRef} type="file" accept=".csv,.xlsx,.xls" style={{ display: "none" }} onChange={handleSkuUpload} />
                     </div>
                   </div>
                   {skuError && <div className="error-text"><AlertTriangle size={13} /> {skuError}</div>}
@@ -466,10 +490,14 @@ export default function Simulator({ user }) {
               {layoutSource === "upload" && (
                 <div>
                   <div className={`upload-zone ${layoutFileName ? "has-file" : ""}`}>
-                    {layoutFileName ? `Loaded: ${layoutFileName} (${layout?.length.toLocaleString()} locations)` : "CSV with location_id, and optionally aisle, bin, distance_from_dock."}
+                    {layoutParsing
+                      ? "Parsing…"
+                      : layoutFileName
+                      ? `Loaded: ${layoutFileName} (${layout?.length.toLocaleString()} locations)`
+                      : "CSV or Excel (.xlsx) with location_id, and optionally aisle, bin, distance_from_dock."}
                     <div style={{ marginTop: 10 }}>
-                      <button className="btn" onClick={() => layoutFileRef.current?.click()}>Choose file</button>
-                      <input ref={layoutFileRef} type="file" accept=".csv" style={{ display: "none" }} onChange={handleLayoutUpload} />
+                      <button className="btn" onClick={() => layoutFileRef.current?.click()} disabled={layoutParsing}>Choose file</button>
+                      <input ref={layoutFileRef} type="file" accept=".csv,.xlsx,.xls" style={{ display: "none" }} onChange={handleLayoutUpload} />
                     </div>
                   </div>
                   {layoutError && <div className="error-text"><AlertTriangle size={13} /> {layoutError}</div>}
