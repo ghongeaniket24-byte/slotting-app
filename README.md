@@ -15,10 +15,13 @@ Opens at `http://localhost:5173`.
 
 ```
 src/
-  App.jsx       — the whole app (tiers, data input, layout, simulation, results)
-  storage.js    — persistence layer (currently localStorage; swap for a real
-                  backend later without touching App.jsx)
-  main.jsx      — React entry point
+  App.jsx           — the whole app (tiers, data input, layout, simulation, results)
+  storage.js        — persistence layer (currently localStorage; swap for a real
+                      backend later without touching App.jsx)
+  main.jsx          — React entry point
+  supabaseClient.js — Supabase client init, reads from env vars
+  useAuth.js         — React hook exposing Supabase auth session/user
+  Login.jsx          — LoginBar component: email magic-link sign in/out
 ```
 
 ---
@@ -108,7 +111,8 @@ git push --force
   not shared across users or devices. Swap this file for real API calls to
   a backend + database when you're ready for real multi-user usage
   tracking; nothing in `App.jsx` needs to change.
-- No auth yet — anyone with the URL can use it.
+- Email magic-link auth (Supabase) is in place, but there's no admin/role
+  distinction yet — every signed-in user has the same access.
 - The Enterprise-tier optimization still runs client-side with a simplified
   heuristic; a true LP/OR-Tools solver for large SKU counts belongs on a
   backend, not in the browser.
