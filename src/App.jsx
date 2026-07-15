@@ -206,6 +206,15 @@ export default function App() {
         .grid-viz { display: grid; gap: 2px; margin-top: 14px; }
         .grid-cell { border-radius: 2px; }
 
+        .assignment-compare { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+        @media (max-width: 700px) { .assignment-compare { grid-template-columns: 1fr; } }
+
+        .table-wrap { max-height: 340px; overflow-y: auto; margin-top: 12px; border: 1px solid var(--line); border-radius: 8px; }
+        .assign-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+        .assign-table th { position: sticky; top: 0; background: var(--panel-2); text-align: left; padding: 8px 10px; color: var(--text-dim); font-weight: 600; text-transform: uppercase; font-size: 10px; letter-spacing: 0.05em; }
+        .assign-table td { padding: 6px 10px; border-top: 1px solid var(--line); font-family: 'IBM Plex Mono', monospace; }
+        .assign-table tr:first-child td { border-top: none; }
+
         .method-tag { display:inline-flex; align-items:center; gap:6px; background: var(--panel-2); border:1px solid var(--line); border-radius:20px; padding: 4px 11px; font-size:11px; color: var(--text-dim); margin-top:8px;}
         .running-note { display:flex; align-items:center; gap:9px; color: var(--text-dim); font-size:13px; margin-top:10px;}
         .spin { width:14px; height:14px; border-radius:50%; border:2px solid var(--line); border-top-color: var(--accent); animation: spin 0.8s linear infinite; }

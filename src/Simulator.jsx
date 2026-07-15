@@ -4,7 +4,7 @@ import {
 } from "recharts";
 import Papa from "papaparse";
 import * as XLSX from "xlsx";
-import { Package, Warehouse, Upload, Play, ChevronRight, ChevronLeft, Gauge, History, TrendingDown, Sparkles, AlertTriangle, Check } from "lucide-react";
+import { Package, Warehouse, Upload, Download, Play, ChevronRight, ChevronLeft, Gauge, History, TrendingDown, Sparkles, AlertTriangle, Check } from "lucide-react";
 import { storage } from "./storage.js";
 import { logSimulationRun } from "./analyticsClient.js";
 
@@ -51,6 +51,18 @@ export const TIERS = {
 };
 
 const STEPS = ["Company profile", "Demand data", "Warehouse layout", "Run & results"];
+
+// Smallest tier whose reference SKU count can fit the uploaded count --
+// otherwise the tier's warehouse (aisles x bins) has far fewer locations
+// than uploaded SKUs, and most of the upload gets silently truncated by
+// runOptimization's min(skus.length, locations.length).
+function pickTierForSkuCount(count) {
+  const ordered = ["smb", "mid", "enterprise"];
+  for (const key of ordered) {
+    if (count <= TIERS[key].skuCount) return key;
+  }
+  return "enterprise";
+}
 
 // ---------------------------------------------------------------------------
 // Synthetic data generation (stand-in for public datasets like Instacart /
@@ -211,6 +223,7 @@ function runOptimization(skus, locations) {
 
   const baselineLocs = shuffle(locSet);
   const baselineCost = skuSet.reduce((sum, s, i) => sum + s.velocity * baselineLocs[i].distance, 0);
+  const baselineAssignments = skuSet.map((s, i) => ({ sku: s.id, velocity: s.velocity, location: baselineLocs[i].id, distance: baselineLocs[i].distance }));
 
   const rankedSkus = [...skuSet].sort((a, b) => b.velocity - a.velocity);
   const rankedLocs = [...locSet].sort((a, b) => a.distance - b.distance);
@@ -218,9 +231,10 @@ function runOptimization(skus, locations) {
 
   const improvementPct = baselineCost > 0 ? ((baselineCost - optimizedCost) / baselineCost) * 100 : 0;
 
-  const assignments = rankedSkus.map((s, i) => ({ sku: s.id, velocity: s.velocity, location: rankedLocs[i].id, distance: rankedLocs[i].distance }));
+  const assignments = rankedSkus.map((s, i) => ({ sku: s.id, velocity: s.velocity, location: rankedLocs[i].id, distance: rankedLocs[i].distance }))
+    .sort((a, b) => b.velocity - a.velocity);
 
-  return { baselineCost, optimizedCost, improvementPct, assignments, n };
+  return { baselineCost, optimizedCost, improvementPct, assignments, baselineAssignments, n };
 }
 
 // ---------------------------------------------------------------------------
@@ -239,6 +253,114 @@ function StepDot({ index, current, label }) {
 
 function Card({ children, style }) {
   return <div className="panel" style={style}>{children}</div>;
+}
+
+const GRID_PREVIEW_CELL_LIMIT = 3000; // protects against unbounded "build my own" input freezing the tab
+
+function lerpColor(hexA, hexB, t) {
+  const a = parseInt(hexA.slice(1), 16);
+  const b = parseInt(hexB.slice(1), 16);
+  const ar = (a >> 16) & 255, ag = (a >> 8) & 255, ab = a & 255;
+  const br = (b >> 16) & 255, bg = (b >> 8) & 255, bb = b & 255;
+  const r = Math.round(ar + (br - ar) * t);
+  const g = Math.round(ag + (bg - ag) * t);
+  const bl = Math.round(ab + (bb - ab) * t);
+  return `rgb(${r}, ${g}, ${bl})`;
+}
+
+// Shared 2D grid renderer: one cell per bin, colored by a 0 (hottest,
+// accent color) to 1 (coldest, panel color) intensity. Used both for the
+// layout preview (colored by distance from dock) and the post-run
+// assignment heatmaps (colored by assigned SKU velocity).
+function HeatmapGrid({ maxAisle, maxBin, cells, legendLeft, legendRight, locationCount }) {
+  if (maxAisle * maxBin > GRID_PREVIEW_CELL_LIMIT) {
+    return (
+      <p className="empty-note" style={{ marginTop: 16 }}>
+        {locationCount.toLocaleString()} locations across {maxAisle} aisles × {maxBin} bins — too large to preview live.
+      </p>
+    );
+  }
+  return (
+    <div>
+      <div
+        className="grid-viz"
+        style={{ gridTemplateColumns: `repeat(${maxBin}, 1fr)`, gridTemplateRows: `repeat(${maxAisle}, 1fr)` }}
+      >
+        {Array.from({ length: maxAisle }, (_, a) =>
+          Array.from({ length: maxBin }, (_, b) => {
+            const cell = cells.get(`${a + 1}-${b + 1}`);
+            return (
+              <div
+                key={`${a}-${b}`}
+                className="grid-cell"
+                title={cell ? cell.tooltip : "empty"}
+                style={{ aspectRatio: "1", background: cell ? lerpColor("#ff7a29", "#1d2430", cell.t) : "transparent" }}
+              />
+            );
+          })
+        )}
+      </div>
+      <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11, color: "var(--text-dim)", marginTop: 8 }}>
+        <span>● {legendLeft}</span>
+        <span>{legendRight} ●</span>
+      </div>
+    </div>
+  );
+}
+
+// Live 2D preview of the current warehouse layout -- colored by distance
+// from dock, so switching between the standard template / builder /
+// upload options is visible immediately rather than just as numbers.
+function WarehouseGrid({ locations }) {
+  if (!locations.length) return null;
+  const maxAisle = Math.max(...locations.map((l) => l.aisle));
+  const maxBin = Math.max(...locations.map((l) => l.bin));
+  const distances = locations.map((l) => l.distance);
+  const minD = Math.min(...distances);
+  const range = Math.max(...distances) - minD || 1;
+  const cells = new Map(locations.map((l) => [`${l.aisle}-${l.bin}`, { t: (l.distance - minD) / range, tooltip: `${l.id} — distance ${l.distance}` }]));
+
+  return (
+    <div style={{ marginTop: 18 }}>
+      <div className="field-label">Warehouse layout preview</div>
+      <HeatmapGrid maxAisle={maxAisle} maxBin={maxBin} cells={cells} locationCount={locations.length} legendLeft="Closer to dock" legendRight="Farther from dock" />
+    </div>
+  );
+}
+
+// Post-run heatmap: colors each bin by the velocity of whichever SKU
+// landed there, so the difference between random placement and
+// velocity-sorted placement is visible on the actual floor plan, not just
+// as an aggregate cost number.
+function AssignmentHeatmap({ locations, assignments, title }) {
+  const maxAisle = Math.max(...locations.map((l) => l.aisle));
+  const maxBin = Math.max(...locations.map((l) => l.bin));
+  const locById = new Map(locations.map((l) => [l.id, l]));
+  const maxV = Math.max(...assignments.map((a) => a.velocity)) || 1;
+  const cells = new Map();
+  for (const a of assignments) {
+    const loc = locById.get(a.location);
+    if (!loc) continue;
+    cells.set(`${loc.aisle}-${loc.bin}`, { t: 1 - a.velocity / maxV, tooltip: `${a.sku} — velocity ${a.velocity} @ ${loc.id}` });
+  }
+  return (
+    <div>
+      <div className="field-label">{title}</div>
+      <HeatmapGrid maxAisle={maxAisle} maxBin={maxBin} cells={cells} locationCount={locations.length} legendLeft="High velocity" legendRight="Low velocity" />
+    </div>
+  );
+}
+
+function downloadAssignmentsCsv(assignments) {
+  const header = "sku,velocity,location,distance\n";
+  const rows = assignments.map((a) => `${a.sku},${a.velocity},${a.location},${a.distance}`).join("\n");
+  const blob = new Blob([header + rows], { type: "text/csv" });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = "slotting_assignment.csv";
+  link.click();
+  URL.revokeObjectURL(url);
 }
 
 export default function Simulator({ user }) {
@@ -312,6 +434,7 @@ export default function Simulator({ user }) {
         }
         setSkus(parsed);
         setSkuFileName(file.name);
+        setTierKey(pickTierForSkuCount(parsed.length));
       })
       .catch(() => {
         setSkuParsing(false);
@@ -438,6 +561,11 @@ export default function Simulator({ user }) {
                     </div>
                   </div>
                   {skuError && <div className="error-text"><AlertTriangle size={13} /> {skuError}</div>}
+                  {skuFileName && !skuError && (
+                    <p style={{ color: "var(--text-dim)", fontSize: 12, marginTop: 8 }}>
+                      Operation size set to <strong style={{ color: "var(--text)" }}>{tier.label}</strong> to fit all {skus?.length.toLocaleString()} SKUs.
+                    </p>
+                  )}
                 </div>
               )}
             </Card>
@@ -504,6 +632,8 @@ export default function Simulator({ user }) {
                   {!layoutError && !layout && <p style={{ color: "var(--text-dim)", fontSize: 12, marginTop: 8 }}>No distance column? We'll estimate it from row order.</p>}
                 </div>
               )}
+
+              <WarehouseGrid locations={effectiveLayout} />
             </Card>
           )}
 
@@ -562,6 +692,47 @@ export default function Simulator({ user }) {
                   <p style={{ color: "var(--text-dim)", fontSize: 11, marginTop: 4 }}>
                     Cost = Σ (SKU order velocity × distance from dock). Lower is better — it's a standard proxy for aggregate picker travel.
                   </p>
+
+                  <div className="assignment-compare" style={{ marginTop: 20 }}>
+                    <AssignmentHeatmap locations={effectiveLayout} assignments={result.baselineAssignments} title="Generic putaway — bin by velocity" />
+                    <AssignmentHeatmap locations={effectiveLayout} assignments={result.assignments} title="Optimized — bin by velocity" />
+                  </div>
+
+                  <div style={{ marginTop: 20, display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                    <div className="field-label" style={{ marginBottom: 0 }}>
+                      Assignment plan ({result.assignments.length.toLocaleString()} SKUs)
+                    </div>
+                    <button className="btn" onClick={() => downloadAssignmentsCsv(result.assignments)}>
+                      <Download size={13} /> Download CSV
+                    </button>
+                  </div>
+                  <div className="table-wrap">
+                    <table className="assign-table">
+                      <thead>
+                        <tr>
+                          <th>SKU</th>
+                          <th>Velocity</th>
+                          <th>Location</th>
+                          <th>Distance</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {result.assignments.slice(0, 50).map((a) => (
+                          <tr key={a.sku}>
+                            <td>{a.sku}</td>
+                            <td>{a.velocity.toLocaleString()}</td>
+                            <td>{a.location}</td>
+                            <td>{a.distance}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                  {result.assignments.length > 50 && (
+                    <p style={{ color: "var(--text-dim)", fontSize: 11, marginTop: 6 }}>
+                      Showing the top 50 highest-velocity SKUs of {result.assignments.length.toLocaleString()} — download the CSV for the full plan.
+                    </p>
+                  )}
                 </>
               )}
             </Card>
