@@ -5,6 +5,7 @@ import {
 import Papa from "papaparse";
 import { Package, Warehouse, Upload, Play, ChevronRight, ChevronLeft, Gauge, History, TrendingDown, Sparkles, AlertTriangle, Check } from "lucide-react";
 import { storage } from "./storage.js";
+import { Analytics } from "@vercel/analytics/react";
 
 // ---------------------------------------------------------------------------
 // Design tokens (see inline <style> below for the full system)
@@ -301,6 +302,7 @@ export default function SlottingOptimizer() {
 
   return (
     <div className="app-root">
+          <Analytics />
       <style>{`
         .app-root {
           --bg: #10141b;
