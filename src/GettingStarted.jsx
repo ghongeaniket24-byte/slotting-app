@@ -51,8 +51,8 @@ export default function GettingStarted() {
       <div className="panel">
         <div className="field-label">Using the simulator</div>
         <p style={{ color: "var(--text-dim)", fontSize: 13, lineHeight: 1.6 }}>
-          Head to <strong style={{ color: "var(--text)" }}>Simulator</strong> in the account
-          menu and step through: pick an operation size, choose demand data (a generated
+          Head to <strong style={{ color: "var(--text)" }}>Simulator</strong> in the sidebar
+          and step through: pick an operation size, choose demand data (a generated
           sample, or upload your own order data as CSV), choose a warehouse layout (a
           standard template, a custom builder, or your own uploaded layout), then run the
           simulation to see the travel-cost reduction.

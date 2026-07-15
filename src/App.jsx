@@ -1,16 +1,21 @@
 import { useState, useEffect } from "react";
-import { Warehouse, Mail, X, Send, AlertTriangle, Check } from "lucide-react";
+import { Mail, X, Send, AlertTriangle, Check } from "lucide-react";
 import { Analytics } from "@vercel/analytics/react";
 import { supabase } from "./supabaseClient.js";
 import { useAuth } from "./useAuth.js";
 import { useIsAdmin } from "./useIsAdmin.js";
 import { logPageView } from "./analyticsClient.js";
 import { AccountMenu } from "./AccountMenu.jsx";
+import Sidebar from "./Sidebar.jsx";
 import GettingStarted from "./GettingStarted.jsx";
 import Simulator from "./Simulator.jsx";
 import AdminPanel from "./AdminPanel.jsx";
 
-const OWNER_NAMES = "Aniket Ghonge, Anushka Dwivedi";
+const PAGE_TITLES = {
+  "getting-started": "Getting Started",
+  simulator: "Slotting Optimization Simulator",
+  admin: "Admin",
+};
 
 function ContactModal({ onClose }) {
   const [name, setName] = useState("");
@@ -75,7 +80,7 @@ function ContactModal({ onClose }) {
 export default function App() {
   const { user } = useAuth();
   const isAdmin = useIsAdmin(user);
-  const [page, setPage] = useState("simulator");
+  const [page, setPage] = useState("getting-started");
   const [contactOpen, setContactOpen] = useState(false);
 
   useEffect(() => {
@@ -83,7 +88,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (!isAdmin && page === "admin") setPage("simulator");
+    if (!isAdmin && page === "admin") setPage("getting-started");
   }, [isAdmin, page]);
 
   return (
@@ -105,7 +110,6 @@ export default function App() {
           background: var(--bg);
           color: var(--text);
           min-height: 100vh;
-          padding: 28px 22px 40px;
           box-sizing: border-box;
         }
         .app-root * { box-sizing: border-box; }
@@ -113,11 +117,22 @@ export default function App() {
         .display { font-family: 'Oswald', sans-serif; letter-spacing: 0.01em; text-transform: uppercase; }
         .mono { font-family: 'IBM Plex Mono', monospace; }
 
-        .header { display: flex; align-items: flex-start; justify-content: space-between; margin-bottom: 26px; flex-wrap: wrap; gap: 14px; }
-        .header-title { display: flex; align-items: center; gap: 12px; }
-        .header-title h1 { font-size: 22px; margin: 0; font-weight: 700; }
-        .header-icon { width: 38px; height: 38px; border-radius: 8px; background: var(--accent-dim); display: flex; align-items: center; justify-content: center; color: var(--accent); flex-shrink: 0; }
-        .header-sub { color: var(--text-dim); font-size: 13px; margin-top: 3px; }
+        .app-shell { display: flex; min-height: 100vh; align-items: stretch; }
+        @media (max-width: 860px) { .app-shell { flex-direction: column; } }
+
+        .sidebar { width: 230px; flex-shrink: 0; background: var(--panel); border-right: 1px solid var(--line); display: flex; flex-direction: column; padding: 20px 16px; }
+        @media (max-width: 860px) { .sidebar { width: auto; border-right: none; border-bottom: 1px solid var(--line); } }
+        .sidebar-brand { display: flex; align-items: center; gap: 10px; margin-bottom: 20px; }
+        .sidebar-nav { display: flex; flex-direction: column; gap: 4px; flex: 1; }
+        .sidebar-tab { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 8px; color: var(--text-dim); font-size: 13px; cursor: pointer; border: 1px solid transparent; background: none; text-align: left; }
+        .sidebar-tab:hover { background: var(--panel-2); }
+        .sidebar-tab.active { background: var(--accent-dim); color: var(--text); border-color: var(--accent); }
+        .sidebar-owner { font-size: 11px; color: var(--text-dim); margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line); }
+
+        .main-content { flex: 1; min-width: 0; padding: 24px 22px 40px; }
+        .main-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 22px; flex-wrap: wrap; gap: 12px; }
+        .page-title { font-size: 18px; font-weight: 700; }
+        .header-icon { width: 34px; height: 34px; border-radius: 8px; background: var(--accent-dim); display: flex; align-items: center; justify-content: center; color: var(--accent); flex-shrink: 0; }
         .header-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 
         .stepper { display: flex; gap: 0; margin-bottom: 24px; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: var(--panel); }
@@ -195,31 +210,27 @@ export default function App() {
         .running-note { display:flex; align-items:center; gap:9px; color: var(--text-dim); font-size:13px; margin-top:10px;}
         .spin { width:14px; height:14px; border-radius:50%; border:2px solid var(--line); border-top-color: var(--accent); animation: spin 0.8s linear infinite; }
         @keyframes spin { to { transform: rotate(360deg); } }
-
-        .owner-banner { position: fixed; bottom: 12px; left: 16px; font-size: 11px; color: var(--text-dim); background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; z-index: 5; }
       `}</style>
 
-      <div className="header">
-        <div className="header-title">
-          <div className="header-icon"><Warehouse size={20} /></div>
-          <div>
-            <h1 className="display">Slotting Optimization Simulator</h1>
-            <div className="header-sub">Prototype — demand-driven slotting vs. generic putaway, sized to your operation</div>
+      <div className="app-shell">
+        <Sidebar page={page} onNavigate={setPage} isAdmin={isAdmin} />
+
+        <div className="main-content">
+          <div className="main-header">
+            <div className="page-title">{PAGE_TITLES[page]}</div>
+            <div className="header-actions">
+              <button className="btn" onClick={() => setContactOpen(true)}>
+                <Mail size={14} /> Contact owner
+              </button>
+              <AccountMenu user={user} />
+            </div>
           </div>
-        </div>
-        <div className="header-actions">
-          <button className="btn" onClick={() => setContactOpen(true)}>
-            <Mail size={14} /> Contact owner
-          </button>
-          <AccountMenu user={user} isAdmin={isAdmin} page={page} onNavigate={setPage} />
+
+          {page === "getting-started" && <GettingStarted />}
+          {page === "simulator" && <Simulator user={user} />}
+          {page === "admin" && isAdmin && <AdminPanel user={user} />}
         </div>
       </div>
-
-      {page === "getting-started" && <GettingStarted />}
-      {page === "simulator" && <Simulator user={user} />}
-      {page === "admin" && isAdmin && <AdminPanel user={user} />}
-
-      <div className="owner-banner">Owner: {OWNER_NAMES}</div>
 
       {contactOpen && <ContactModal onClose={() => setContactOpen(false)} />}
     </div>
