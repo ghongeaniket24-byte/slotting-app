@@ -6,6 +6,8 @@ import Papa from "papaparse";
 import { Package, Warehouse, Upload, Play, ChevronRight, ChevronLeft, Gauge, History, TrendingDown, Sparkles, AlertTriangle, Check } from "lucide-react";
 import { storage } from "./storage.js";
 import { Analytics } from "@vercel/analytics/react";
+import { useAuth } from "./useAuth.js";
+import { LoginBar } from "./Login.jsx";
 
 // ---------------------------------------------------------------------------
 // Design tokens (see inline <style> below for the full system)
@@ -181,6 +183,7 @@ function Card({ children, style }) {
 }
 
 export default function SlottingOptimizer() {
+  const { user } = useAuth();
   const [step, setStep] = useState(0);
   const [tierKey, setTierKey] = useState("mid");
 
@@ -302,7 +305,8 @@ export default function SlottingOptimizer() {
 
   return (
     <div className="app-root">
-          <Analytics />
+      <LoginBar user={user} />
+      <Analytics />
       <style>{`
         .app-root {
           --bg: #10141b;
