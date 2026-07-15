@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef } from "react";
 import {
-  BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Cell, LabelList
+  BarChart, Bar, ComposedChart, Area, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Cell, LabelList
 } from "recharts";
 import Papa from "papaparse";
 import * as XLSX from "xlsx";
@@ -363,6 +363,64 @@ function downloadAssignmentsCsv(assignments) {
   URL.revokeObjectURL(url);
 }
 
+// Classic ABC/Pareto curve: cumulative % of order volume vs cumulative %
+// of SKUs, ranked by velocity descending. Downsampled to a fixed number of
+// points so it stays fast for large uploads. `evenPct` is the diagonal a
+// perfectly even (non-skewed) demand distribution would trace, plotted
+// alongside for visual contrast.
+function computeParetoCurve(skus, points = 60) {
+  const sorted = [...skus].sort((a, b) => b.velocity - a.velocity);
+  const total = sorted.reduce((s, x) => s + x.velocity, 0) || 1;
+  const n = sorted.length;
+  const step = Math.max(1, Math.floor(n / points));
+  const data = [{ skuPct: 0, volumePct: 0, evenPct: 0 }];
+  let cum = 0;
+  for (let i = 0; i < n; i++) {
+    cum += sorted[i].velocity;
+    if ((i + 1) % step === 0 || i === n - 1) {
+      const skuPct = Math.round(((i + 1) / n) * 1000) / 10;
+      data.push({ skuPct, volumePct: Math.round((cum / total) * 1000) / 10, evenPct: skuPct });
+    }
+  }
+  return data;
+}
+
+function DemandConcentrationChart({ skus }) {
+  if (skus.length < 5) return null;
+  const curve = computeParetoCurve(skus);
+  const top20 = (curve.find((p) => p.skuPct >= 20) || curve[curve.length - 1]).volumePct;
+
+  return (
+    <div style={{ marginTop: 18 }}>
+      <div className="field-label">Demand concentration</div>
+      <div className="method-tag">
+        <TrendingDown size={12} /> Top 20% of SKUs drive {top20}% of total order volume
+      </div>
+      <div style={{ height: 200, marginTop: 12 }}>
+        <ResponsiveContainer width="100%" height="100%">
+          <ComposedChart data={curve} margin={{ top: 10, right: 10, left: 0, bottom: 0 }}>
+            <CartesianGrid strokeDasharray="3 3" stroke="#2a3341" vertical={false} />
+            <XAxis dataKey="skuPct" tick={{ fill: "#94a0b2", fontSize: 11 }} axisLine={{ stroke: "#2a3341" }} tickLine={false} tickFormatter={(v) => `${v}%`} />
+            <YAxis tick={{ fill: "#94a0b2", fontSize: 11 }} axisLine={false} tickLine={false} tickFormatter={(v) => `${v}%`} />
+            <Tooltip
+              contentStyle={{ background: "#1d2430", border: "1px solid #2a3341", borderRadius: 8, fontSize: 12 }}
+              labelStyle={{ color: "#e9ecf1" }}
+              formatter={(value, name) => [`${value}%`, name === "volumePct" ? "Cumulative volume" : "Even distribution"]}
+              labelFormatter={(v) => `Top ${v}% of SKUs`}
+            />
+            <Area type="monotone" dataKey="volumePct" stroke="#ff7a29" fill="#ff7a2933" strokeWidth={2} />
+            <Line type="linear" dataKey="evenPct" stroke="#7c8798" strokeDasharray="4 4" dot={false} strokeWidth={1} />
+          </ComposedChart>
+        </ResponsiveContainer>
+      </div>
+      <p style={{ color: "var(--text-dim)", fontSize: 11, marginTop: 4 }}>
+        Orange = actual cumulative order volume by SKU rank (busiest first). Dashed line = what evenly-distributed
+        demand would look like — the bigger the gap, the more velocity-based slotting matters for this dataset.
+      </p>
+    </div>
+  );
+}
+
 export default function Simulator({ user }) {
   const [step, setStep] = useState(0);
   const [tierKey, setTierKey] = useState("mid");
@@ -568,6 +626,8 @@ export default function Simulator({ user }) {
                   )}
                 </div>
               )}
+
+              <DemandConcentrationChart skus={effectiveSkus} />
             </Card>
           )}
 
