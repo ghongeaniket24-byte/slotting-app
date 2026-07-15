@@ -308,10 +308,87 @@ function HeatmapGrid({ maxAisle, maxBin, cells, legendLeft, legendRight, locatio
   );
 }
 
+// Schematic building floor plan: a dock wall with door count, rack rows
+// (one per aisle) running back from it with real aisle gaps between them
+// for the walking lane, and an illustrative conveyor spine -- the same
+// distance model the app already uses (nearestDock + in-aisle depth)
+// maps directly onto "aisles spread along the dock wall, bins going deeper
+// into each rack", so this is a physically-grounded reading of the same
+// data HeatmapGrid shows abstractly, not a separate simulation.
+function WarehouseFloorPlan({ maxAisle, maxBin, dockCount, cells }) {
+  if (maxAisle * maxBin > GRID_PREVIEW_CELL_LIMIT) return null;
+
+  const rackWidth = 18;
+  const aisleGap = 10;
+  const binHeight = 10;
+  const dockWallHeight = 34;
+  const margin = 20;
+
+  const fieldWidth = maxAisle * rackWidth + Math.max(0, maxAisle - 1) * aisleGap;
+  const fieldHeight = maxBin * binHeight;
+  const totalWidth = fieldWidth + margin * 2;
+  const totalHeight = dockWallHeight + fieldHeight + margin * 2;
+  const dockCountSafe = Math.max(1, dockCount || 1);
+  const doorWidth = Math.min(24, (fieldWidth / dockCountSafe) * 0.6);
+  const dockWallY = totalHeight - margin - dockWallHeight;
+
+  return (
+    <div style={{ marginTop: 18 }}>
+      <div className="field-label">Building floor plan</div>
+      <svg
+        viewBox={`0 0 ${totalWidth} ${totalHeight}`}
+        style={{ width: "100%", height: "auto", maxHeight: 420, background: "var(--panel-2)", borderRadius: 10, border: "1px solid var(--line)" }}
+      >
+        <rect x={3} y={3} width={totalWidth - 6} height={totalHeight - 6} fill="none" stroke="var(--line)" strokeWidth={2} rx={4} />
+
+        {/* Conveyor spine (illustrative -- shows the receiving-to-racking flow) */}
+        <line x1={margin + fieldWidth / 2} y1={dockWallY} x2={margin + fieldWidth / 2} y2={margin} stroke="var(--teal)" strokeWidth={2} strokeDasharray="3 3" opacity={0.45} />
+
+        {/* Rack rows, one per aisle, bins stacked from the dock wall outward */}
+        {Array.from({ length: maxAisle }, (_, a) => {
+          const x = margin + a * (rackWidth + aisleGap);
+          return (
+            <g key={a}>
+              {Array.from({ length: maxBin }, (_, b) => {
+                const cell = cells.get(`${a + 1}-${b + 1}`);
+                const y = dockWallY - (b + 1) * binHeight;
+                return (
+                  <rect
+                    key={b}
+                    x={x}
+                    y={y}
+                    width={rackWidth}
+                    height={binHeight - 1}
+                    fill={cell ? lerpColor("#ff7a29", "#1d2430", cell.t) : "var(--line)"}
+                    stroke="var(--bg)"
+                    strokeWidth={0.5}
+                  >
+                    <title>{cell ? cell.tooltip : "empty"}</title>
+                  </rect>
+                );
+              })}
+            </g>
+          );
+        })}
+
+        {/* Dock wall + door markers */}
+        <rect x={margin} y={dockWallY} width={fieldWidth} height={dockWallHeight} fill="var(--panel)" stroke="var(--line)" strokeWidth={1} />
+        {Array.from({ length: dockCountSafe }, (_, d) => {
+          const doorX = margin + (fieldWidth / dockCountSafe) * (d + 0.5) - doorWidth / 2;
+          return <rect key={d} x={doorX} y={dockWallY - 3} width={doorWidth} height={6} fill="var(--teal)" rx={1} />;
+        })}
+        <text x={margin + fieldWidth / 2} y={dockWallY + dockWallHeight / 2} textAnchor="middle" fontSize="9" fill="var(--text-dim)" dominantBaseline="middle">
+          DOCK DOORS ({dockCountSafe})
+        </text>
+      </svg>
+    </div>
+  );
+}
+
 // Live 2D preview of the current warehouse layout -- colored by distance
 // from dock, so switching between the standard template / builder /
 // upload options is visible immediately rather than just as numbers.
-function WarehouseGrid({ locations }) {
+function WarehouseGrid({ locations, dockCount }) {
   if (!locations.length) return null;
   const maxAisle = Math.max(...locations.map((l) => l.aisle));
   const maxBin = Math.max(...locations.map((l) => l.bin));
@@ -324,6 +401,7 @@ function WarehouseGrid({ locations }) {
     <div style={{ marginTop: 18 }}>
       <div className="field-label">Warehouse layout preview</div>
       <HeatmapGrid maxAisle={maxAisle} maxBin={maxBin} cells={cells} locationCount={locations.length} legendLeft="Closer to dock" legendRight="Farther from dock" />
+      <WarehouseFloorPlan maxAisle={maxAisle} maxBin={maxBin} dockCount={dockCount} cells={cells} />
     </div>
   );
 }
@@ -332,7 +410,7 @@ function WarehouseGrid({ locations }) {
 // landed there, so the difference between random placement and
 // velocity-sorted placement is visible on the actual floor plan, not just
 // as an aggregate cost number.
-function AssignmentHeatmap({ locations, assignments, title }) {
+function AssignmentHeatmap({ locations, assignments, dockCount, title }) {
   const maxAisle = Math.max(...locations.map((l) => l.aisle));
   const maxBin = Math.max(...locations.map((l) => l.bin));
   const locById = new Map(locations.map((l) => [l.id, l]));
@@ -347,6 +425,7 @@ function AssignmentHeatmap({ locations, assignments, title }) {
     <div>
       <div className="field-label">{title}</div>
       <HeatmapGrid maxAisle={maxAisle} maxBin={maxBin} cells={cells} locationCount={locations.length} legendLeft="High velocity" legendRight="Low velocity" />
+      <WarehouseFloorPlan maxAisle={maxAisle} maxBin={maxBin} dockCount={dockCount} cells={cells} />
     </div>
   );
 }
@@ -693,7 +772,7 @@ export default function Simulator({ user }) {
                 </div>
               )}
 
-              <WarehouseGrid locations={effectiveLayout} />
+              <WarehouseGrid locations={effectiveLayout} dockCount={tier.dockCount} />
             </Card>
           )}
 
@@ -754,8 +833,8 @@ export default function Simulator({ user }) {
                   </p>
 
                   <div className="assignment-compare" style={{ marginTop: 20 }}>
-                    <AssignmentHeatmap locations={effectiveLayout} assignments={result.baselineAssignments} title="Generic putaway — bin by velocity" />
-                    <AssignmentHeatmap locations={effectiveLayout} assignments={result.assignments} title="Optimized — bin by velocity" />
+                    <AssignmentHeatmap locations={effectiveLayout} assignments={result.baselineAssignments} dockCount={tier.dockCount} title="Generic putaway — bin by velocity" />
+                    <AssignmentHeatmap locations={effectiveLayout} assignments={result.assignments} dockCount={tier.dockCount} title="Optimized — bin by velocity" />
                   </div>
 
                   <div style={{ marginTop: 20, display: "flex", justifyContent: "space-between", alignItems: "center" }}>
