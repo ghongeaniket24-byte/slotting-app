@@ -35,27 +35,46 @@ artifact first, then converted to a standalone deployable app.
 ## Current file structure
 ```
 src/
-  App.jsx             — shell: header (title + AccountMenu + Contact owner
-                        button), owner banner, contact modal, the big
-                        shared <style> block (every page below relies on
-                        these classes), and a `page` state that switches
-                        between the three sections
-  Simulator.jsx        — the actual tool: tier picker, data input
-                        (default/CSV upload), warehouse layout
-                        (template/builder/upload), simulation, results
-                        chart, run-history sidebar. Was originally
-                        App.jsx's whole return value; extracted so App.jsx
-                        could become a shell with multiple pages.
+  App.jsx             — shell: header (page title + Contact owner button +
+                        AccountMenu for sign in/out only), owner banner,
+                        contact modal, the big shared <style> block (every
+                        page below relies on these classes), and a `page`
+                        state that switches between the four sections.
+                        Default page is "getting-started".
+  Sidebar.jsx          — persistent left nav (Getting started / Simulator
+                        / Admin tabs — Admin only shown when isAdmin) that
+                        drives `page`; owns the owner banner display too
+  Simulator.jsx        — the tool itself: tier picker, demand data input
+                        (default/CSV/XLSX upload, now with optional
+                        weight/pick-frequency/current-location/category
+                        columns), warehouse layout (template/builder/
+                        upload, now with optional maxWeight/capacity/zone
+                        columns), a 2D layout preview + realistic SVG
+                        building floor plan (dock doors, trucks, animated
+                        conveyor, click-to-inspect bins), an "Optimization
+                        settings" step (weight presets + fine-tune
+                        sliders + historical-orders upload), results
+                        (baseline-vs-optimized stat boxes, active-factors
+                        tags, before/after assignment heatmaps + floor
+                        plans, assignment table + CSV export, demand
+                        concentration/Pareto chart), and the run-history
+                        sidebar. This file is large (~1000+ lines) — it's
+                        the UI layer only now; the actual optimization
+                        math lives in optimizationEngine.js.
+  optimizationEngine.js — pure functions, no React: the multi-objective
+                        weighted assignment engine (see "Optimization
+                        model" below). Exports `runOptimization`,
+                        `computeAffinity`, `WEIGHT_PRESETS`,
+                        `DEFAULT_WEIGHTS`, `seededRandom`.
   GettingStarted.jsx   — static page explaining the methodology and tiers
-  AccountMenu.jsx      — Amazon-style "Hello, ..." dropdown: sign in/out
-                        (magic link) + nav between Getting
-                        started/Simulator/Admin (Admin link only shown
-                        when isAdmin — a UI convenience, not the security
-                        boundary)
+                        (the default landing page)
+  AccountMenu.jsx      — Amazon-style "Hello, ..." dropdown, sign in/out
+                        (magic link) only — page navigation lives in
+                        Sidebar.jsx, not here
   AdminPanel.jsx       — usage stats + admin add/remove UI. Rendered both
-                        embedded in App.jsx (via the account menu) and
-                        standalone at /admin (via AdminPage.jsx) — same
-                        component, two entry points
+                        embedded in App.jsx (via the sidebar's Admin tab)
+                        and standalone at /admin (via AdminPage.jsx) —
+                        same component, two entry points
   AdminPage.jsx        — standalone page at the /admin URL (routed via
                         main.jsx's pathname check, independent of the
                         embedded Admin section in App.jsx). Thin wrapper:
@@ -108,17 +127,37 @@ vercel.json             — SPA rewrite (`/(.*)` → `/index.html`), needed
   `/admin` route (`AdminPage.jsx`) has its own equivalent gate, since it's
   reached independently via `main.jsx`'s routing.
 - **Simulator.jsx** — `TIERS`, `STEPS`, the synthetic data generators
-  (`generateSkus`, `generateWarehouse`), CSV ingestion
-  (`parseUploadedSkus`/`parseUploadedLayout`), and the optimization core
-  (`runOptimization`: baseline = shuffled/arbitrary bin assignment,
-  optimized = velocity-sorted SKUs matched to distance-sorted locations,
-  cost = `Σ(velocity × distance)`, lower is better) all live here now,
-  unchanged from when they were in App.jsx. `TIERS` is exported and reused
-  by `GettingStarted.jsx`. Note: despite the tier `note` text describing
-  more elaborate methods (affinity clustering, LP-style weighting) for
-  Mid-Market/Enterprise, the actual code path is the same velocity-sort
-  for all three tiers — the fancier methods described in the UI aren't
-  implemented yet.
+  (`generateSkus`, `generateWarehouse`), and CSV/XLSX ingestion
+  (`parseUploadedSkus`/`parseUploadedLayout`/`parseHistoricalOrders`,
+  fuzzy column-matching via `findBestColumn`) live here; the actual
+  optimization math is in `optimizationEngine.js` (imported, not
+  duplicated). `TIERS` is exported and reused by `GettingStarted.jsx`.
+  `pickTierForSkuCount` auto-selects the smallest tier whose reference
+  SKU count can fit an uploaded file, so uploads don't silently get
+  truncated by a too-small default layout.
+- **Optimization model** (`optimizationEngine.js`) — as of the
+  multi-objective pass, the tier `note` copy describing affinity
+  clustering / weighted assignment for Mid-Market/Enterprise is no longer
+  aspirational-only: `runOptimization(skus, locations, { weights,
+  affinity })` is a real weighted greedy assignment engine covering
+  travel distance, labor time, congestion, replenishment effort, space
+  utilization, and slot stability (user-adjustable weights, presets in
+  `WEIGHT_PRESETS`), plus hard constraints (SKU weight vs. location
+  `maxWeight`, SKU volume vs. location `capacity`, SKU `category` vs.
+  location `zone`) and turn-affinity clustering from uploaded historical
+  order-line data (`computeAffinity`). Critically: whenever nothing new is
+  configured (Simple preset, no optional SKU/location fields, no
+  historical orders), it dispatches to `legacyOptimization` — a verbatim
+  copy of the original single-factor algorithm — rather than relying on
+  the general formula happening to reduce to the same thing, so existing
+  users/saved runs see byte-identical output unless they opt into the new
+  inputs. **Explicitly out of scope** for this pass (per the plan that
+  introduced it): what-if scenario re-runs, an explainable trade-off
+  report UI (labor-hours to relocate, payback period), and a true
+  time-based digital twin (picker-agent/forklift/congestion discrete-event
+  simulation) — all deferred to future, separately-scoped passes; this
+  pass's weights/constraints/assignment-cost data model was designed so
+  those build on top of it rather than requiring rework.
 - **Admin security model** — enforced by Postgres Row Level Security, not
   client-side checks. `admin_emails` and `usage_events` both have RLS
   policies keyed off an `is_admin(check_email)` SQL function
@@ -163,18 +202,39 @@ Supabase-side secrets (not in `.env.local`, set in the Supabase Dashboard):
    with RLS, a `/admin` page and an embedded Admin section (both
    server-gated), self-service admin add/remove, and cross-user usage
    tracking (page views + simulation runs) feeding the dashboard.
-7. Restructured the app around an Amazon-style account menu (Getting
-   started / Simulator / Admin), added an owner banner, and added a
+7. Restructured the app around an account menu + a persistent left
+   sidebar (Getting started / Simulator / Admin tabs, default landing
+   page is Getting started), added an owner banner, and added a
    "Contact owner" form that emails the owner via a Supabase Edge
    Function + Resend.
+8. Added a live 2D warehouse layout preview and a realistic SVG building
+   floor plan (dock doors with trailers, animated conveyor, aisle labels,
+   click-to-inspect bins) shown on both the layout step and the
+   before/after results comparison; added CSV/XLSX upload support with
+   automatic column detection and transaction-level aggregation, and a
+   demand-concentration (ABC/Pareto) chart.
+9. Replaced the single-factor velocity model with a multi-objective
+   weighted optimization engine (`optimizationEngine.js`) — see
+   "Optimization model" above. Added an "Optimization settings" wizard
+   step, new optional inputs (weight, volume, pick frequency, category,
+   current location, historical orders, location capacity/zone), and an
+   active-factors summary on the results page.
 
 ## Known gaps vs. the eventual production version
 - `storage.js` is localStorage-only — the run-history *sidebar* stays
   per-browser (this is separate from the cross-user `usage_events`
   tracking, which already works across users/devices).
-- The Enterprise-tier optimization still runs client-side with the same
-  simplified heuristic as the other tiers; a true LP/OR-Tools solver for
-  large SKU counts belongs on a backend, not in the browser.
+- The optimization engine is a real multi-objective *greedy heuristic*
+  (see "Optimization model" above), not a true LP/OR-Tools/MILP solver —
+  fine for demonstrating the concept and for the SKU counts tested so far
+  (verified fast even at Enterprise scale, ~90ms for 18k SKUs), but a real
+  global-optimum solver for production use would still belong on a
+  backend, not in the browser.
+- What-if scenario re-runs, the explainable trade-off report (labor-hours
+  to relocate, payback period), and a true time-based digital twin
+  (picker/forklift/congestion discrete-event simulation) are deliberately
+  not built yet — see "Optimization model" above for why they're
+  sequenced as separate future passes.
 - The contact form's sender is Resend's sandbox address
   (`onboarding@resend.dev`), which can only deliver to the Resend account
   owner's own verified email — fine for a single-owner prototype, but
