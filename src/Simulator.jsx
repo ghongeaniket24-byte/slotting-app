@@ -7,6 +7,7 @@ import * as XLSX from "xlsx";
 import { Package, Warehouse, Upload, Download, Play, ChevronRight, ChevronLeft, Gauge, History, TrendingDown, Sparkles, AlertTriangle, Check } from "lucide-react";
 import { storage } from "./storage.js";
 import { logSimulationRun } from "./analyticsClient.js";
+import { seededRandom, runOptimization, computeAffinity, DEFAULT_WEIGHTS, WEIGHT_PRESETS } from "./optimizationEngine.js";
 
 // ---------------------------------------------------------------------------
 // Design tokens (see App.jsx's inline <style> for the full system -- this
@@ -50,7 +51,16 @@ export const TIERS = {
   },
 };
 
-const STEPS = ["Company profile", "Demand data", "Warehouse layout", "Run & results"];
+const STEPS = ["Company profile", "Demand data", "Warehouse layout", "Optimization settings", "Run & results"];
+
+const WEIGHT_LABELS = {
+  distance: "Travel distance",
+  laborTime: "Labor time",
+  congestion: "Congestion",
+  replenishment: "Replenishment effort",
+  spaceFit: "Space utilization",
+  slotStability: "Slot stability",
+};
 
 // Smallest tier whose reference SKU count can fit the uploaded count --
 // otherwise the tier's warehouse (aisles x bins) has far fewer locations
@@ -68,14 +78,6 @@ function pickTierForSkuCount(count) {
 // Synthetic data generation (stand-in for public datasets like Instacart /
 // M5 / Online Retail — same Zipf-like skew those exhibit)
 // ---------------------------------------------------------------------------
-
-function seededRandom(seed) {
-  let s = seed;
-  return () => {
-    s = (s * 9301 + 49297) % 233280;
-    return s / 233280;
-  };
-}
 
 function generateSkus(count, seed = 42) {
   const rand = seededRandom(seed);
@@ -99,6 +101,11 @@ function generateSkus(count, seed = 42) {
 // without the user having to rename their columns first.
 const SKU_ID_SYNONYMS = ["sku", "productid", "itemid", "product", "id", "stockcode", "skuid", "upc", "asin"];
 const SKU_VELOCITY_SYNONYMS = ["ordercount", "orders", "frequency", "velocity", "qty", "count", "quantity", "units", "unitssold", "salesqty"];
+const SKU_PICK_FREQUENCY_SYNONYMS = ["pickfrequency", "picks", "orderlines", "linecount", "pickcount", "timesordered"];
+const SKU_WEIGHT_SYNONYMS = ["weight", "wt", "unitweight", "grossweight"];
+const SKU_VOLUME_SYNONYMS = ["volume", "cube", "cubicvolume", "cuft", "cubicfeet", "unitvolume"];
+const SKU_CATEGORY_SYNONYMS = ["category", "class", "producttype", "hazmatclass", "storageclass", "productcategory"];
+const SKU_CURRENT_LOCATION_SYNONYMS = ["currentlocation", "currentbin", "homelocation", "existinglocation", "currentslot", "homebin"];
 
 function normalizeHeader(h) {
   return h.toLowerCase().replace(/[\s_-]/g, "");
@@ -122,22 +129,69 @@ function parseUploadedSkus(rows) {
   const columns = Object.keys(rows[0]);
   const idCol = findBestColumn(columns, SKU_ID_SYNONYMS);
   const velCol = findBestColumn(columns, SKU_VELOCITY_SYNONYMS);
+  const pickFreqCol = findBestColumn(columns, SKU_PICK_FREQUENCY_SYNONYMS);
+  const weightCol = findBestColumn(columns, SKU_WEIGHT_SYNONYMS);
+  const volumeCol = findBestColumn(columns, SKU_VOLUME_SYNONYMS);
+  const categoryCol = findBestColumn(columns, SKU_CATEGORY_SYNONYMS);
+  const currentLocCol = findBestColumn(columns, SKU_CURRENT_LOCATION_SYNONYMS);
   if (!idCol) return null;
 
-  // Sums by id rather than taking rows at face value, so raw transaction-
-  // level exports (one row per order line, repeated ids) get totaled into
-  // one velocity figure per SKU instead of one artificially-low entry per
-  // row. Files that are already one-row-per-SKU aggregate to themselves.
+  // Sums velocity/pick-frequency by id rather than taking rows at face
+  // value, so raw transaction-level exports (one row per order line,
+  // repeated ids) get totaled into one figure per SKU instead of one
+  // artificially-low entry per row. Files that are already
+  // one-row-per-SKU aggregate to themselves. Weight/volume/category/
+  // current-location are per-SKU attributes, not quantities -- taken from
+  // the first row seen for each id rather than summed.
   const totals = new Map();
+  const pickTotals = new Map();
+  const rowCounts = new Map();
+  const attrs = new Map();
   for (const r of rows) {
     const id = r[idCol];
     if (!id) continue;
+    const key = String(id);
     const amount = velCol ? Number(r[velCol]) : NaN;
-    const inc = Number.isFinite(amount) ? amount : 1;
-    totals.set(String(id), (totals.get(String(id)) || 0) + inc);
+    totals.set(key, (totals.get(key) || 0) + (Number.isFinite(amount) ? amount : 1));
+    rowCounts.set(key, (rowCounts.get(key) || 0) + 1);
+    if (pickFreqCol) {
+      const pf = Number(r[pickFreqCol]);
+      if (Number.isFinite(pf)) pickTotals.set(key, (pickTotals.get(key) || 0) + pf);
+    }
+    if (!attrs.has(key)) {
+      attrs.set(key, {
+        weight: weightCol && Number.isFinite(Number(r[weightCol])) ? Number(r[weightCol]) : undefined,
+        volume: volumeCol && Number.isFinite(Number(r[volumeCol])) ? Number(r[volumeCol]) : undefined,
+        category: categoryCol && r[categoryCol] ? String(r[categoryCol]) : undefined,
+        currentLocation: currentLocCol && r[currentLocCol] ? String(r[currentLocCol]) : undefined,
+      });
+    }
   }
 
-  const skus = [...totals.entries()].map(([id, total]) => ({ id, velocity: Math.max(1, Math.round(total)) }));
+  // Row count only stands in for pick frequency when the file is genuinely
+  // transaction-level (some id appears more than once) -- for
+  // already-aggregated one-row-per-SKU files, a row count of 1 for every
+  // SKU isn't a meaningful frequency signal, so it's left undefined and
+  // the optimization engine falls back to velocity instead.
+  const isTransactionLevel = rows.length > totals.size;
+
+  const skus = [...totals.entries()].map(([id, total]) => {
+    const a = attrs.get(id) || {};
+    const pickFrequency = pickTotals.has(id)
+      ? Math.max(1, Math.round(pickTotals.get(id)))
+      : isTransactionLevel
+      ? rowCounts.get(id)
+      : undefined;
+    return {
+      id,
+      velocity: Math.max(1, Math.round(total)),
+      ...(pickFrequency !== undefined && { pickFrequency }),
+      ...(a.weight !== undefined && { weight: a.weight }),
+      ...(a.volume !== undefined && { volume: a.volume }),
+      ...(a.category !== undefined && { category: a.category }),
+      ...(a.currentLocation !== undefined && { currentLocation: a.currentLocation }),
+    };
+  });
   return skus.length ? skus : null;
 }
 
@@ -157,23 +211,56 @@ function generateWarehouse(aisles, binsPerAisle, dockCount = 1) {
   return locations;
 }
 
+const LOCATION_ID_SYNONYMS = ["locationid", "location", "binid", "id"];
+const LOCATION_DISTANCE_SYNONYMS = ["distance", "dist", "distancefromdock"];
+const LOCATION_MAX_WEIGHT_SYNONYMS = ["maxweight", "weightcapacity", "weightlimit"];
+const LOCATION_CAPACITY_SYNONYMS = ["capacity", "maxvolume", "volumecapacity", "cubecapacity"];
+const LOCATION_ZONE_SYNONYMS = ["zone", "reservedzone", "restrictedcategory", "allowedcategory"];
+
 function parseUploadedLayout(rows) {
   const cols = Object.keys(rows[0] || {});
-  const findCol = (keys) => cols.find((c) => keys.includes(c.toLowerCase()));
-  const idCol = findCol(["location_id", "location", "bin_id", "id"]);
-  const distCol = findCol(["distance", "dist", "distance_from_dock"]);
-  const aisleCol = findCol(["aisle"]);
-  const binCol = findCol(["bin"]);
+  const idCol = findBestColumn(cols, LOCATION_ID_SYNONYMS);
+  const distCol = findBestColumn(cols, LOCATION_DISTANCE_SYNONYMS);
+  const aisleCol = findBestColumn(cols, ["aisle"]);
+  const binCol = findBestColumn(cols, ["bin"]);
+  const maxWeightCol = findBestColumn(cols, LOCATION_MAX_WEIGHT_SYNONYMS);
+  const capacityCol = findBestColumn(cols, LOCATION_CAPACITY_SYNONYMS);
+  const zoneCol = findBestColumn(cols, LOCATION_ZONE_SYNONYMS);
   if (!idCol) return null;
   const locations = rows
     .filter((r) => r[idCol])
-    .map((r, i) => ({
-      id: String(r[idCol]),
-      aisle: aisleCol ? Number(r[aisleCol]) : Math.floor(i / 10) + 1,
-      bin: binCol ? Number(r[binCol]) : (i % 10) + 1,
-      distance: distCol ? Number(r[distCol]) : 5 + i * 0.5,
-    }));
+    .map((r, i) => {
+      const maxWeight = maxWeightCol ? Number(r[maxWeightCol]) : NaN;
+      const capacity = capacityCol ? Number(r[capacityCol]) : NaN;
+      return {
+        id: String(r[idCol]),
+        aisle: aisleCol ? Number(r[aisleCol]) : Math.floor(i / 10) + 1,
+        bin: binCol ? Number(r[binCol]) : (i % 10) + 1,
+        distance: distCol ? Number(r[distCol]) : 5 + i * 0.5,
+        ...(Number.isFinite(maxWeight) && { maxWeight }),
+        ...(Number.isFinite(capacity) && { capacity }),
+        ...(zoneCol && r[zoneCol] && { zone: String(r[zoneCol]) }),
+      };
+    });
   return locations.length ? locations : null;
+}
+
+const ORDER_ID_SYNONYMS = ["orderid", "order", "invoice", "invoiceno", "transactionid"];
+
+// Order-line-level data (one row per item on an order) -> {orderId, sku}
+// pairs, fed into computeAffinity for turn-affinity clustering. Distinct
+// from parseUploadedSkus, which expects (or aggregates down to) one row
+// per SKU -- this is deliberately row-per-order-line.
+function parseHistoricalOrders(rows) {
+  if (!rows.length) return null;
+  const columns = Object.keys(rows[0]);
+  const orderCol = findBestColumn(columns, ORDER_ID_SYNONYMS);
+  const skuCol = findBestColumn(columns, SKU_ID_SYNONYMS);
+  if (!orderCol || !skuCol) return null;
+  const orders = rows
+    .filter((r) => r[orderCol] && r[skuCol])
+    .map((r) => ({ orderId: String(r[orderCol]), sku: String(r[skuCol]) }));
+  return orders.length ? orders : null;
 }
 
 // Reads a .csv (via papaparse, off the main thread for large files) or
@@ -198,43 +285,6 @@ function parseSpreadsheetFile(file) {
       error: reject,
     });
   });
-}
-
-// ---------------------------------------------------------------------------
-// Optimization: baseline (generic/arbitrary putaway) vs velocity-weighted
-// assignment. Cost = sum(order_velocity * travel_distance) — a standard
-// proxy for aggregate picker travel.
-// ---------------------------------------------------------------------------
-
-function shuffle(arr, seed = 7) {
-  const rand = seededRandom(seed);
-  const a = [...arr];
-  for (let i = a.length - 1; i > 0; i--) {
-    const j = Math.floor(rand() * (i + 1));
-    [a[i], a[j]] = [a[j], a[i]];
-  }
-  return a;
-}
-
-function runOptimization(skus, locations) {
-  const n = Math.min(skus.length, locations.length);
-  const skuSet = skus.slice(0, n);
-  const locSet = locations.slice(0, n);
-
-  const baselineLocs = shuffle(locSet);
-  const baselineCost = skuSet.reduce((sum, s, i) => sum + s.velocity * baselineLocs[i].distance, 0);
-  const baselineAssignments = skuSet.map((s, i) => ({ sku: s.id, velocity: s.velocity, location: baselineLocs[i].id, distance: baselineLocs[i].distance }));
-
-  const rankedSkus = [...skuSet].sort((a, b) => b.velocity - a.velocity);
-  const rankedLocs = [...locSet].sort((a, b) => a.distance - b.distance);
-  const optimizedCost = rankedSkus.reduce((sum, s, i) => sum + s.velocity * rankedLocs[i].distance, 0);
-
-  const improvementPct = baselineCost > 0 ? ((baselineCost - optimizedCost) / baselineCost) * 100 : 0;
-
-  const assignments = rankedSkus.map((s, i) => ({ sku: s.id, velocity: s.velocity, location: rankedLocs[i].id, distance: rankedLocs[i].distance }))
-    .sort((a, b) => b.velocity - a.velocity);
-
-  return { baselineCost, optimizedCost, improvementPct, assignments, baselineAssignments, n };
 }
 
 // ---------------------------------------------------------------------------
@@ -561,6 +611,14 @@ export default function Simulator({ user }) {
   const [builderBins, setBuilderBins] = useState(TIERS.mid.binsPerAisle);
   const [builderDocks, setBuilderDocks] = useState(TIERS.mid.dockCount);
 
+  const [presetName, setPresetName] = useState("Simple");
+  const [weights, setWeights] = useState(WEIGHT_PRESETS.Simple);
+  const [showFineTune, setShowFineTune] = useState(false);
+  const [orders, setOrders] = useState(null);
+  const [ordersFileName, setOrdersFileName] = useState(null);
+  const [ordersError, setOrdersError] = useState(null);
+  const [ordersParsing, setOrdersParsing] = useState(false);
+
   const [running, setRunning] = useState(false);
   const [result, setResult] = useState(null);
   const [history, setHistory] = useState([]);
@@ -569,6 +627,7 @@ export default function Simulator({ user }) {
   const tier = TIERS[tierKey];
   const skuFileRef = useRef(null);
   const layoutFileRef = useRef(null);
+  const ordersFileRef = useRef(null);
 
   // Load usage history on mount
   useEffect(() => {
@@ -597,6 +656,10 @@ export default function Simulator({ user }) {
       : layoutSource === "builder"
       ? generateWarehouse(builderAisles, builderBins, builderDocks)
       : generateWarehouse(tier.aisles, tier.binsPerAisle, tier.dockCount);
+
+  const activeFactorLabels = result
+    ? Object.entries(WEIGHT_LABELS).filter(([key]) => (result.weights?.[key] ?? 0) > 0).map(([, label]) => label)
+    : [];
 
   function handleSkuUpload(e) {
     const file = e.target.files?.[0];
@@ -643,11 +706,34 @@ export default function Simulator({ user }) {
       });
   }
 
+  function handleOrdersUpload(e) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setOrdersError(null);
+    setOrdersParsing(true);
+    parseSpreadsheetFile(file)
+      .then((rows) => {
+        setOrdersParsing(false);
+        const parsed = parseHistoricalOrders(rows);
+        if (!parsed) {
+          setOrdersError("Couldn't find an order id column and a SKU column.");
+          return;
+        }
+        setOrders(parsed);
+        setOrdersFileName(file.name);
+      })
+      .catch(() => {
+        setOrdersParsing(false);
+        setOrdersError("Couldn't read that file.");
+      });
+  }
+
   async function runSimulation() {
     setRunning(true);
     setResult(null);
     await new Promise((r) => setTimeout(r, 700)); // let the UI show the "running" state
-    const res = runOptimization(effectiveSkus, effectiveLayout);
+    const affinity = orders ? computeAffinity(orders) : new Map();
+    const res = runOptimization(effectiveSkus, effectiveLayout, { weights, affinity });
     setResult(res);
     setRunning(false);
 
@@ -820,6 +906,77 @@ export default function Simulator({ user }) {
 
           {step === 3 && (
             <Card>
+              <div className="field-label">Optimization objectives</div>
+              <p style={{ color: "var(--text-dim)", fontSize: 13, marginBottom: 12 }}>
+                The default (Simple) reproduces pure velocity-vs-distance slotting. Pick a preset for a
+                quick change, or fine-tune individual weights below.
+              </p>
+              <div className="option-row">
+                {Object.keys(WEIGHT_PRESETS).map((name) => (
+                  <div
+                    key={name}
+                    className={`option-btn ${presetName === name ? "active" : ""}`}
+                    onClick={() => {
+                      setPresetName(name);
+                      setWeights(WEIGHT_PRESETS[name]);
+                    }}
+                  >
+                    <Sparkles size={14} /> {name}
+                  </div>
+                ))}
+              </div>
+
+              <button className="btn" onClick={() => setShowFineTune((v) => !v)} style={{ marginTop: 6 }}>
+                <Gauge size={14} /> {showFineTune ? "Hide" : "Fine-tune"} weights
+              </button>
+
+              {showFineTune && (
+                <div style={{ marginTop: 14 }}>
+                  {Object.keys(WEIGHT_LABELS).map((key) => (
+                    <div key={key} style={{ marginBottom: 12 }}>
+                      <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 4 }}>
+                        <label className="field-label" style={{ marginBottom: 0 }}>{WEIGHT_LABELS[key]}</label>
+                        <span className="mono" style={{ fontSize: 12, color: "var(--text-dim)" }}>{weights[key].toFixed(2)}</span>
+                      </div>
+                      <input
+                        type="range"
+                        min="0"
+                        max="2"
+                        step="0.1"
+                        value={weights[key]}
+                        onChange={(e) => {
+                          setPresetName("Custom");
+                          setWeights((w) => ({ ...w, [key]: Number(e.target.value) }));
+                        }}
+                        style={{ width: "100%" }}
+                      />
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <div className="field-label" style={{ marginTop: 18 }}>Historical orders (optional)</div>
+              <p style={{ color: "var(--text-dim)", fontSize: 12, marginBottom: 10 }}>
+                Order-line data (order id + SKU columns) lets the model cluster SKUs that are frequently
+                ordered together, on top of whatever weights are set above.
+              </p>
+              <div className={`upload-zone ${ordersFileName ? "has-file" : ""}`}>
+                {ordersParsing
+                  ? "Parsing…"
+                  : ordersFileName
+                  ? `Loaded: ${ordersFileName} (${orders?.length.toLocaleString()} order lines)`
+                  : "CSV or Excel (.xlsx) with an order id column and a SKU column."}
+                <div style={{ marginTop: 10 }}>
+                  <button className="btn" onClick={() => ordersFileRef.current?.click()} disabled={ordersParsing}>Choose file</button>
+                  <input ref={ordersFileRef} type="file" accept=".csv,.xlsx,.xls" style={{ display: "none" }} onChange={handleOrdersUpload} />
+                </div>
+              </div>
+              {ordersError && <div className="error-text"><AlertTriangle size={13} /> {ordersError}</div>}
+            </Card>
+          )}
+
+          {step === 4 && (
+            <Card>
               <div className="field-label">Run simulation</div>
               <p style={{ color: "var(--text-dim)", fontSize: 13, marginBottom: 4 }}>
                 Comparing <strong style={{ color: "var(--text)" }}>generic putaway</strong> (arbitrary bin assignment,
@@ -850,6 +1007,21 @@ export default function Simulator({ user }) {
                       <div className="label">Optimized cost</div>
                       <div className="value" style={{ color: "var(--teal)", fontSize: 20 }}>{Math.round(result.optimizedCost).toLocaleString()}</div>
                     </div>
+                  </div>
+
+                  <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginTop: 14 }}>
+                    {activeFactorLabels.length === 0 && !orders && (
+                      <div className="method-tag" style={{ marginTop: 0 }}><Sparkles size={11} /> Simple (distance only)</div>
+                    )}
+                    {activeFactorLabels.map((label) => (
+                      <div key={label} className="method-tag" style={{ marginTop: 0 }}><Sparkles size={11} /> {label}</div>
+                    ))}
+                    {orders && <div className="method-tag" style={{ marginTop: 0 }}><Sparkles size={11} /> Turn-affinity clustering</div>}
+                    {result.excludedCount > 0 && (
+                      <div className="method-tag" style={{ marginTop: 0, color: "#ff9b6a", borderColor: "#ff9b6a" }}>
+                        <AlertTriangle size={11} /> {result.excludedCount.toLocaleString()} SKU{result.excludedCount === 1 ? "" : "s"} excluded by storage constraints
+                      </div>
+                    )}
                   </div>
 
                   <div style={{ height: 200, marginTop: 20 }}>
@@ -923,8 +1095,8 @@ export default function Simulator({ user }) {
             <button className="btn" onClick={() => setStep((s) => Math.max(0, s - 1))} disabled={step === 0}>
               <ChevronLeft size={14} /> Back
             </button>
-            {step < 3 && (
-              <button className="btn btn-primary" onClick={() => setStep((s) => Math.min(3, s + 1))}>
+            {step < 4 && (
+              <button className="btn btn-primary" onClick={() => setStep((s) => Math.min(4, s + 1))}>
                 Next <ChevronRight size={14} />
               </button>
             )}
