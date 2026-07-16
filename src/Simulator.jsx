@@ -7,7 +7,7 @@ import * as XLSX from "xlsx";
 import { Package, Warehouse, Upload, Download, Play, ChevronRight, ChevronLeft, Gauge, History, TrendingDown, Sparkles, AlertTriangle, Check } from "lucide-react";
 import { storage } from "./storage.js";
 import { logSimulationRun } from "./analyticsClient.js";
-import { seededRandom, runOptimization, computeAffinity, DEFAULT_WEIGHTS, WEIGHT_PRESETS } from "./optimizationEngine.js";
+import { seededRandom, runOptimization, computeAffinity, applyScenario, DEFAULT_WEIGHTS, WEIGHT_PRESETS } from "./optimizationEngine.js";
 
 // ---------------------------------------------------------------------------
 // Design tokens (see App.jsx's inline <style> for the full system -- this
@@ -531,7 +531,13 @@ function AssignmentHeatmap({ locations, assignments, dockCount, title }) {
 // whichever preset happens to be selected. Column headers double as
 // selectors: clicking one instantly swaps the detailed view above to that
 // preset's already-computed result (no re-run needed).
-function PresetComparisonTable({ presetResults, activePreset, onSelect }) {
+function PresetComparisonTable({
+  presetResults,
+  activePreset,
+  onSelect,
+  title = "Compare presets",
+  description = "Same data, run under each preset — click a column to switch the detailed view above to that option.",
+}) {
   if (!presetResults) return null;
   const names = Object.keys(presetResults);
   const anySpace = names.some((n) => presetResults[n].metrics.optimized.spaceUtilizationPct != null);
@@ -548,10 +554,8 @@ function PresetComparisonTable({ presetResults, activePreset, onSelect }) {
 
   return (
     <div style={{ marginTop: 20 }}>
-      <div className="field-label">Compare presets</div>
-      <p style={{ color: "var(--text-dim)", fontSize: 12, marginBottom: 10 }}>
-        Same data, run under each preset — click a column to switch the detailed view above to that option.
-      </p>
+      <div className="field-label">{title}</div>
+      <p style={{ color: "var(--text-dim)", fontSize: 12, marginBottom: 10 }}>{description}</p>
       <div className="table-wrap">
         <table className="assign-table">
           <thead>
@@ -560,8 +564,8 @@ function PresetComparisonTable({ presetResults, activePreset, onSelect }) {
               {names.map((name) => (
                 <th
                   key={name}
-                  style={{ cursor: "pointer", color: name === activePreset ? "var(--accent)" : undefined }}
-                  onClick={() => onSelect(name)}
+                  style={onSelect ? { cursor: "pointer", color: name === activePreset ? "var(--accent)" : undefined } : undefined}
+                  onClick={onSelect ? () => onSelect(name) : undefined}
                 >
                   {name}{name === activePreset ? " ●" : ""}
                 </th>
@@ -686,6 +690,14 @@ export default function Simulator({ user }) {
   const [presetResults, setPresetResults] = useState(null);
   const [history, setHistory] = useState([]);
   const [historyLoaded, setHistoryLoaded] = useState(false);
+
+  const [scenarioType, setScenarioType] = useState("demandChange"); // demandChange | zoneDedication
+  const [scenarioTarget, setScenarioTarget] = useState("all");
+  const [scenarioMultiplier, setScenarioMultiplier] = useState(2);
+  const [scenarioAisleCount, setScenarioAisleCount] = useState(1);
+  const [scenarioCategory, setScenarioCategory] = useState("");
+  const [scenarioResult, setScenarioResult] = useState(null);
+  const [scenarioRunning, setScenarioRunning] = useState(false);
 
   const tier = TIERS[tierKey];
   const skuFileRef = useRef(null);
@@ -844,6 +856,28 @@ export default function Simulator({ user }) {
     if (WEIGHT_PRESETS[name]) setWeights(WEIGHT_PRESETS[name]);
     setResult(presetResults[name]);
   }
+
+  const availableCategories = [...new Set(effectiveSkus.map((s) => s.category).filter(Boolean))];
+
+  async function runScenario() {
+    setScenarioRunning(true);
+    setScenarioResult(null);
+    await new Promise((r) => setTimeout(r, 400));
+    const scenario =
+      scenarioType === "demandChange"
+        ? { type: "demandChange", target: scenarioTarget, multiplier: scenarioMultiplier }
+        : { type: "zoneDedication", aisleCount: scenarioAisleCount, category: scenarioCategory || "reserved" };
+    const { skus: scenarioSkus, locations: scenarioLocations } = applyScenario(effectiveSkus, effectiveLayout, scenario);
+    const affinity = orders ? computeAffinity(orders) : new Map();
+    const res = runOptimization(scenarioSkus, scenarioLocations, { weights, affinity });
+    setScenarioResult(res);
+    setScenarioRunning(false);
+  }
+
+  const scenarioCategoryHasNoMatches =
+    scenarioType === "zoneDedication" &&
+    scenarioResult &&
+    !effectiveSkus.some((s) => s.category === (scenarioCategory || "reserved"));
 
   return (
     <>
@@ -1209,6 +1243,95 @@ export default function Simulator({ user }) {
                       Showing the top 50 highest-velocity SKUs of {result.assignments.length.toLocaleString()} — download the CSV for the full plan.
                     </p>
                   )}
+
+                  <div style={{ marginTop: 24, borderTop: "1px solid var(--line)", paddingTop: 20 }}>
+                    <div className="field-label">What-if scenario</div>
+                    <p style={{ color: "var(--text-dim)", fontSize: 12, marginBottom: 10 }}>
+                      Test a change against this same layout and settings, without overwriting your current result.
+                    </p>
+                    <div className="option-row">
+                      <div className={`option-btn ${scenarioType === "demandChange" ? "active" : ""}`} onClick={() => setScenarioType("demandChange")}>
+                        <TrendingDown size={14} /> Demand change
+                      </div>
+                      <div className={`option-btn ${scenarioType === "zoneDedication" ? "active" : ""}`} onClick={() => setScenarioType("zoneDedication")}>
+                        <Warehouse size={14} /> Dedicate a zone
+                      </div>
+                    </div>
+
+                    {scenarioType === "demandChange" && (
+                      <div className="num-row" style={{ gridTemplateColumns: "1fr 1fr" }}>
+                        <div>
+                          <label className="field-label">Apply to</label>
+                          <select className="num-input" value={scenarioTarget} onChange={(e) => setScenarioTarget(e.target.value)}>
+                            <option value="all">All SKUs (e.g. new customer onboarded)</option>
+                            <option value="top10">Top 10% by velocity</option>
+                            <option value="top25">Top 25% by velocity</option>
+                            {availableCategories.map((c) => (
+                              <option key={c} value={`category:${c}`}>Category: {c}</option>
+                            ))}
+                          </select>
+                        </div>
+                        <div>
+                          <label className="field-label">Demand multiplier</label>
+                          <input
+                            className="num-input"
+                            type="number"
+                            min="0.1"
+                            step="0.1"
+                            value={scenarioMultiplier}
+                            onChange={(e) => setScenarioMultiplier(Number(e.target.value) || 1)}
+                          />
+                        </div>
+                      </div>
+                    )}
+
+                    {scenarioType === "zoneDedication" && (
+                      <div className="num-row" style={{ gridTemplateColumns: "1fr 1fr" }}>
+                        <div>
+                          <label className="field-label">Aisles to reserve</label>
+                          <input
+                            className="num-input"
+                            type="number"
+                            min="1"
+                            value={scenarioAisleCount}
+                            onChange={(e) => setScenarioAisleCount(Number(e.target.value) || 1)}
+                          />
+                        </div>
+                        <div>
+                          <label className="field-label">Reserved for category</label>
+                          <input
+                            className="num-input"
+                            placeholder="e.g. ecommerce"
+                            value={scenarioCategory}
+                            onChange={(e) => setScenarioCategory(e.target.value)}
+                          />
+                        </div>
+                      </div>
+                    )}
+
+                    <div style={{ marginTop: 12, display: "flex", gap: 8 }}>
+                      <button className="btn btn-primary" onClick={runScenario} disabled={scenarioRunning}>
+                        <Play size={13} /> {scenarioRunning ? "Running…" : "Run scenario"}
+                      </button>
+                      {scenarioResult && (
+                        <button className="btn" onClick={() => setScenarioResult(null)}>Clear</button>
+                      )}
+                    </div>
+
+                    {scenarioCategoryHasNoMatches && (
+                      <div className="error-text">
+                        <AlertTriangle size={13} /> No SKUs currently have category "{scenarioCategory || "reserved"}" — this zone will sit empty.
+                      </div>
+                    )}
+
+                    {scenarioResult && (
+                      <PresetComparisonTable
+                        presetResults={{ Current: result, Scenario: scenarioResult }}
+                        title="Scenario comparison"
+                        description="How this change would affect the same KPIs, all else held equal."
+                      />
+                    )}
+                  </div>
                 </>
               )}
             </Card>

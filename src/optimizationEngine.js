@@ -359,3 +359,52 @@ export function runOptimization(skus, locations, options = {}) {
     },
   };
 }
+
+// What-if scenario transforms: pure, never mutate inputs, always return
+// fresh { skus, locations } ready to pass straight back into
+// runOptimization. Two shapes:
+//   { type: "demandChange", target, multiplier } -- target is "all",
+//     "top10"/"top25" (by velocity), or "category:<name>"; scales
+//     velocity + pickFrequency for matching SKUs only. "all" is how a
+//     "new customer onboarded" scenario is represented -- aggregate
+//     demand growth, rather than fabricating synthetic new SKUs.
+//   { type: "zoneDedication", aisleCount, category } -- tags the last
+//     aisleCount aisles' locations with that zone. If no SKU currently
+//     has a matching category, those locations legitimately end up
+//     unfilled -- a real outcome for the UI to surface, not a bug.
+export function applyScenario(skus, locations, scenario) {
+  if (scenario.type === "demandChange") {
+    let matches;
+    if (scenario.target === "all") {
+      matches = () => true;
+    } else if (scenario.target.startsWith("category:")) {
+      const cat = scenario.target.slice("category:".length);
+      matches = (s) => s.category === cat;
+    } else {
+      const pct = Number(scenario.target.replace("top", "")) / 100;
+      const sorted = [...skus].sort((a, b) => b.velocity - a.velocity);
+      const cutoff = Math.max(1, Math.ceil(sorted.length * pct));
+      const topIds = new Set(sorted.slice(0, cutoff).map((s) => s.id));
+      matches = (s) => topIds.has(s.id);
+    }
+    const newSkus = skus.map((s) => {
+      if (!matches(s)) return s;
+      const pickFrequency = s.pickFrequency ?? s.velocity;
+      return {
+        ...s,
+        velocity: Math.max(1, Math.round(s.velocity * scenario.multiplier)),
+        pickFrequency: Math.max(1, Math.round(pickFrequency * scenario.multiplier)),
+      };
+    });
+    return { skus: newSkus, locations };
+  }
+
+  if (scenario.type === "zoneDedication") {
+    const maxAisle = maxOf(locations, (l) => l.aisle, 1);
+    const threshold = maxAisle - scenario.aisleCount + 1;
+    const newLocations = locations.map((l) => (l.aisle >= threshold ? { ...l, zone: scenario.category } : l));
+    return { skus, locations: newLocations };
+  }
+
+  return { skus, locations };
+}
