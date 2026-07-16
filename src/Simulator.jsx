@@ -308,49 +308,78 @@ function HeatmapGrid({ maxAisle, maxBin, cells, legendLeft, legendRight, locatio
   );
 }
 
-// Schematic building floor plan: a dock wall with door count, rack rows
-// (one per aisle) running back from it with real aisle gaps between them
-// for the walking lane, and an illustrative conveyor spine -- the same
-// distance model the app already uses (nearestDock + in-aisle depth)
-// maps directly onto "aisles spread along the dock wall, bins going deeper
-// into each rack", so this is a physically-grounded reading of the same
-// data HeatmapGrid shows abstractly, not a separate simulation.
+// Schematic building floor plan: an office corner, a dock wall with door
+// markers and trailers backed up to each door, rack rows (one per aisle)
+// running back from the dock with real aisle gaps between them for the
+// walking lane, and a conveyor spine with an animated flow marker. The
+// existing distance model (nearestDock + in-aisle depth) maps directly
+// onto "aisles spread along the dock wall, bins going deeper into each
+// rack", so this is a physically-grounded reading of the same data
+// HeatmapGrid shows abstractly, not a separate simulation. Bins are
+// clickable (not just hoverable) so the same component works as an
+// inspectable model for both the layout preview and the results
+// comparison, not just a static picture.
 function WarehouseFloorPlan({ maxAisle, maxBin, dockCount, cells }) {
+  const [selected, setSelected] = useState(null);
   if (maxAisle * maxBin > GRID_PREVIEW_CELL_LIMIT) return null;
 
   const rackWidth = 18;
   const aisleGap = 10;
   const binHeight = 10;
-  const dockWallHeight = 34;
+  const headerHeight = 34;
+  const dockWallHeight = 26;
+  const truckHeight = 20;
   const margin = 20;
 
   const fieldWidth = maxAisle * rackWidth + Math.max(0, maxAisle - 1) * aisleGap;
   const fieldHeight = maxBin * binHeight;
   const totalWidth = fieldWidth + margin * 2;
-  const totalHeight = dockWallHeight + fieldHeight + margin * 2;
+  const totalHeight = margin + headerHeight + fieldHeight + dockWallHeight + truckHeight + margin;
+
+  const racksTop = margin + headerHeight;
+  const dockWallY = racksTop + fieldHeight;
+  const buildingBottom = dockWallY + dockWallHeight;
+  const officeWidth = Math.min(72, fieldWidth * 0.3);
   const dockCountSafe = Math.max(1, dockCount || 1);
-  const doorWidth = Math.min(24, (fieldWidth / dockCountSafe) * 0.6);
-  const dockWallY = totalHeight - margin - dockWallHeight;
+  const doorWidth = Math.min(22, (fieldWidth / dockCountSafe) * 0.55);
+  const conveyorX = margin + fieldWidth / 2;
+  const conveyorPath = `M ${conveyorX} ${dockWallY} L ${conveyorX} ${racksTop}`;
+  const showAisleLabels = maxAisle <= 30;
 
   return (
     <div style={{ marginTop: 18 }}>
       <div className="field-label">Building floor plan</div>
       <svg
         viewBox={`0 0 ${totalWidth} ${totalHeight}`}
-        style={{ width: "100%", height: "auto", maxHeight: 420, background: "var(--panel-2)", borderRadius: 10, border: "1px solid var(--line)" }}
+        style={{ width: "100%", height: "auto", maxHeight: 460, background: "var(--panel-2)", borderRadius: 10, border: "1px solid var(--line)" }}
       >
-        <rect x={3} y={3} width={totalWidth - 6} height={totalHeight - 6} fill="none" stroke="var(--line)" strokeWidth={2} rx={4} />
+        {/* Building outline (office header + racking + dock wall) */}
+        <rect x={margin - 4} y={margin - 4} width={fieldWidth + 8} height={buildingBottom - margin + 8} fill="none" stroke="var(--line)" strokeWidth={2} rx={4} />
 
-        {/* Conveyor spine (illustrative -- shows the receiving-to-racking flow) */}
-        <line x1={margin + fieldWidth / 2} y1={dockWallY} x2={margin + fieldWidth / 2} y2={margin} stroke="var(--teal)" strokeWidth={2} strokeDasharray="3 3" opacity={0.45} />
+        {/* Office corner */}
+        <rect x={margin} y={margin} width={officeWidth} height={headerHeight - 6} fill="var(--panel)" stroke="var(--line)" strokeWidth={1} />
+        <text x={margin + officeWidth / 2} y={margin + (headerHeight - 6) / 2} textAnchor="middle" fontSize="7" fill="var(--text-dim)" dominantBaseline="middle">OFFICE</text>
+
+        {/* Conveyor spine: roller ticks + an animated flow marker */}
+        <path d={conveyorPath} stroke="var(--teal)" strokeWidth={4} fill="none" opacity={0.3} />
+        {Array.from({ length: Math.floor(fieldHeight / 9) }, (_, i) => (
+          <line key={i} x1={conveyorX - 5} y1={dockWallY - i * 9} x2={conveyorX + 5} y2={dockWallY - i * 9} stroke="var(--teal)" strokeWidth={1} opacity={0.4} />
+        ))}
+        <circle r={3} fill="var(--teal)">
+          <animateMotion dur="3s" repeatCount="indefinite" path={conveyorPath} />
+        </circle>
 
         {/* Rack rows, one per aisle, bins stacked from the dock wall outward */}
         {Array.from({ length: maxAisle }, (_, a) => {
           const x = margin + a * (rackWidth + aisleGap);
           return (
             <g key={a}>
+              {showAisleLabels && (
+                <text x={x + rackWidth / 2} y={racksTop - 4} textAnchor="middle" fontSize="6" fill="var(--text-dim)">{a + 1}</text>
+              )}
               {Array.from({ length: maxBin }, (_, b) => {
-                const cell = cells.get(`${a + 1}-${b + 1}`);
+                const key = `${a + 1}-${b + 1}`;
+                const cell = cells.get(key);
                 const y = dockWallY - (b + 1) * binHeight;
                 return (
                   <rect
@@ -360,8 +389,10 @@ function WarehouseFloorPlan({ maxAisle, maxBin, dockCount, cells }) {
                     width={rackWidth}
                     height={binHeight - 1}
                     fill={cell ? lerpColor("#ff7a29", "#1d2430", cell.t) : "var(--line)"}
-                    stroke="var(--bg)"
-                    strokeWidth={0.5}
+                    stroke={selected?.key === key ? "var(--text)" : "var(--bg)"}
+                    strokeWidth={selected?.key === key ? 1.5 : 0.5}
+                    style={{ cursor: cell ? "pointer" : "default" }}
+                    onClick={() => cell && setSelected({ key, tooltip: cell.tooltip })}
                   >
                     <title>{cell ? cell.tooltip : "empty"}</title>
                   </rect>
@@ -371,16 +402,27 @@ function WarehouseFloorPlan({ maxAisle, maxBin, dockCount, cells }) {
           );
         })}
 
-        {/* Dock wall + door markers */}
+        {/* Dock wall, door markers, and trailers backed up to each door */}
         <rect x={margin} y={dockWallY} width={fieldWidth} height={dockWallHeight} fill="var(--panel)" stroke="var(--line)" strokeWidth={1} />
-        {Array.from({ length: dockCountSafe }, (_, d) => {
-          const doorX = margin + (fieldWidth / dockCountSafe) * (d + 0.5) - doorWidth / 2;
-          return <rect key={d} x={doorX} y={dockWallY - 3} width={doorWidth} height={6} fill="var(--teal)" rx={1} />;
-        })}
-        <text x={margin + fieldWidth / 2} y={dockWallY + dockWallHeight / 2} textAnchor="middle" fontSize="9" fill="var(--text-dim)" dominantBaseline="middle">
+        <text x={margin + fieldWidth / 2} y={dockWallY + dockWallHeight / 2} textAnchor="middle" fontSize="8" fill="var(--text-dim)" dominantBaseline="middle">
           DOCK DOORS ({dockCountSafe})
         </text>
+        {Array.from({ length: dockCountSafe }, (_, d) => {
+          const doorX = margin + (fieldWidth / dockCountSafe) * (d + 0.5) - doorWidth / 2;
+          return (
+            <g key={d}>
+              <rect x={doorX} y={dockWallY - 2} width={doorWidth} height={4} fill="var(--teal)" rx={1} />
+              <rect x={doorX - 2} y={buildingBottom + 3} width={doorWidth + 4} height={truckHeight - 5} fill="var(--panel-2)" stroke="var(--slate)" strokeWidth={1} rx={2} />
+              <line x1={doorX + doorWidth / 2} y1={buildingBottom + 3} x2={doorX + doorWidth / 2} y2={buildingBottom + truckHeight - 2} stroke="var(--slate)" strokeWidth={0.5} />
+            </g>
+          );
+        })}
       </svg>
+      {selected && (
+        <div className="panel" style={{ marginTop: 8, padding: "8px 12px", fontSize: 12 }}>
+          {selected.tooltip}
+        </div>
+      )}
     </div>
   );
 }
