@@ -64,8 +64,10 @@ src/
   optimizationEngine.js — pure functions, no React: the multi-objective
                         weighted assignment engine (see "Optimization
                         model" below). Exports `runOptimization`,
-                        `computeAffinity`, `WEIGHT_PRESETS`,
-                        `DEFAULT_WEIGHTS`, `seededRandom`.
+                        `computeAffinity`, `applyScenario`,
+                        `computeTradeoffReport`, `WEIGHT_PRESETS`,
+                        `DEFAULT_WEIGHTS`, `DEFAULT_TRADEOFF_ASSUMPTIONS`,
+                        `seededRandom`.
   GettingStarted.jsx   — static page explaining the methodology and tiers
                         (the default landing page)
   AccountMenu.jsx      — Amazon-style "Hello, ..." dropdown, sign in/out
@@ -173,10 +175,19 @@ vercel.json             — SPA rewrite (`/(.*)` → `/index.html`), needed
   `target: "all"` demand growth rather than fabricating synthetic SKUs;
   autonomous mobile robots are explicitly not modeled (no picker-vs-robot
   cost differentiation exists) and were called out as out of scope rather
-  than faked. **Explicitly out of scope** still: a full explainable
-  trade-off report (labor-hours to relocate a plan, payback period), and a
-  true time-based digital twin (picker-agent/forklift/congestion
-  discrete-event simulation) — see "Roadmap" below.
+  than faked. **Explainable trade-off report**: `computeTradeoffReport(result,
+  assumptions)` converts `result.metrics` into the "Move N SKUs, X%
+  walking reduction, Y labor-hours to relocate, ~Z day payback" narrative
+  shown at the top of the results step. The only new inputs are physical/
+  cost assumptions (`DEFAULT_TRADEOFF_ASSUMPTIONS`: seconds per distance
+  unit, labor cost/hour, hours per relocation, period label) — exposed to
+  the user as adjustable via a "Adjust assumptions" disclosure, not hidden
+  constants, since the model's distance units aren't real-world units on
+  their own. When no `currentLocation` data was uploaded (`skusMoved` is
+  null), the report degrades to an "initial plan" framing and omits
+  relocation/payback rather than fabricating a move count. **Explicitly
+  out of scope** still: a true time-based digital twin (picker-agent/
+  forklift/congestion discrete-event simulation) — see "Roadmap" below.
 - **Admin security model** — enforced by Postgres Row Level Security, not
   client-side checks. `admin_emails` and `usage_events` both have RLS
   policies keyed off an `is_admin(check_email)` SQL function
@@ -246,18 +257,15 @@ Supabase-side secrets (not in `.env.local`, set in the Supabase Dashboard):
     "Optimization model" above) so a planner can test a hypothesis against
     the current layout/settings and compare it to their current result
     without losing it.
+12. Added the explainable trade-off report (see "Optimization model"
+    above) — the "Move N SKUs, X% walking reduction, Y labor-hours to
+    relocate, ~Z day payback" narrative, with adjustable cost/time
+    assumptions.
 
 ## Roadmap — what's next
 Per the phased approach agreed when the multi-objective engine was built,
-still deliberately not started:
-1. **Explainable trade-off report** — turn the KPIs now on the results
-   page into a narrative summary in the style of "Move 42 SKUs, 18%
-   walking reduction, 14% picking time reduction, 9 labor-hours to
-   relocate, ~3 week payback" — the underlying numbers (SKUs moved,
-   %reductions) already exist from the multi-KPI work; this is mostly a
-   reporting/UI layer plus a labor-hours-per-move and cost-per-labor-hour
-   assumption to convert into payback time.
-2. **True time-based digital twin** — picker-agent routes, congestion as
+the last item deliberately not started yet:
+1. **True time-based digital twin** — picker-agent routes, congestion as
    a discrete-event simulation (not the current static peak/average
    proxy), forklift replenishment runs, shift scheduling. A separate,
    larger engineering project — likely needs its own architecture
