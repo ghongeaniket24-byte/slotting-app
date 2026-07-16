@@ -162,8 +162,18 @@ vercel.json             — SPA rewrite (`/(.*)` → `/index.html`), needed
   selected one) and shows them side by side in `PresetComparisonTable`,
   so a user can compare tradeoffs before committing — clicking a column
   swaps the detailed view to that preset's already-computed result, no
-  re-run needed. **Explicitly out of scope** still (per the plan that
-  introduced this engine): what-if scenario re-runs, a full explainable
+  re-run needed. **What-if scenarios**: `applyScenario(skus, locations,
+  scenario)` transforms a copy of the current inputs — `demandChange`
+  (scales velocity/pickFrequency for `"all"` SKUs, a velocity percentile,
+  or a `category`) or `zoneDedication` (tags the last N aisles with a
+  `zone`, reusing the existing hard-constraint mechanism) — then
+  `Simulator.jsx` re-runs `runOptimization` with the *same* weights and
+  shows a Current-vs-Scenario table via the now-generic
+  `PresetComparisonTable`. "New customer onboarded" is modeled as
+  `target: "all"` demand growth rather than fabricating synthetic SKUs;
+  autonomous mobile robots are explicitly not modeled (no picker-vs-robot
+  cost differentiation exists) and were called out as out of scope rather
+  than faked. **Explicitly out of scope** still: a full explainable
   trade-off report (labor-hours to relocate a plan, payback period), and a
   true time-based digital twin (picker-agent/forklift/congestion
   discrete-event simulation) — see "Roadmap" below.
@@ -232,24 +242,22 @@ Supabase-side secrets (not in `.env.local`, set in the Supabase Dashboard):
     congestion index, space utilization, SKUs moved — see "Optimization
     model" above) and a side-by-side preset comparison table so all four
     presets' results are visible at once, not just whichever is selected.
+11. Added what-if scenario testing (demand change + zone dedication — see
+    "Optimization model" above) so a planner can test a hypothesis against
+    the current layout/settings and compare it to their current result
+    without losing it.
 
 ## Roadmap — what's next
 Per the phased approach agreed when the multi-objective engine was built,
 still deliberately not started:
-1. **What-if scenarios** — re-run the model against modified inputs
-   ("demand doubles for these SKUs", "dedicate one aisle to e-commerce",
-   "new customer onboarded") and diff against the current plan. Should be
-   the next natural step now that `optimizationEngine.js` is a clean, pure
-   function taking `(skus, locations, { weights, affinity })` — a
-   what-if is just calling it again with a transformed copy of the inputs.
-2. **Explainable trade-off report** — turn the KPIs now on the results
+1. **Explainable trade-off report** — turn the KPIs now on the results
    page into a narrative summary in the style of "Move 42 SKUs, 18%
    walking reduction, 14% picking time reduction, 9 labor-hours to
    relocate, ~3 week payback" — the underlying numbers (SKUs moved,
    %reductions) already exist from the multi-KPI work; this is mostly a
    reporting/UI layer plus a labor-hours-per-move and cost-per-labor-hour
    assumption to convert into payback time.
-3. **True time-based digital twin** — picker-agent routes, congestion as
+2. **True time-based digital twin** — picker-agent routes, congestion as
    a discrete-event simulation (not the current static peak/average
    proxy), forklift replenishment runs, shift scheduling. A separate,
    larger engineering project — likely needs its own architecture
