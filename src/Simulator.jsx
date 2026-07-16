@@ -263,6 +263,10 @@ function parseHistoricalOrders(rows) {
   return orders.length ? orders : null;
 }
 
+function pctReduction(base, opt) {
+  return base > 0 ? ((base - opt) / base) * 100 : 0;
+}
+
 // Reads a .csv (via papaparse, off the main thread for large files) or
 // .xlsx/.xls (via SheetJS) into a plain array of row objects, so the
 // column-matching logic above doesn't need to care which format the user
@@ -522,6 +526,64 @@ function AssignmentHeatmap({ locations, assignments, dockCount, title }) {
   );
 }
 
+// Runs side by side, same underlying data -- lets a user see the tradeoff
+// between presets before committing to one, rather than only ever seeing
+// whichever preset happens to be selected. Column headers double as
+// selectors: clicking one instantly swaps the detailed view above to that
+// preset's already-computed result (no re-run needed).
+function PresetComparisonTable({ presetResults, activePreset, onSelect }) {
+  if (!presetResults) return null;
+  const names = Object.keys(presetResults);
+  const anySpace = names.some((n) => presetResults[n].metrics.optimized.spaceUtilizationPct != null);
+  const anyMoved = names.some((n) => presetResults[n].metrics.optimized.skusMoved != null);
+
+  const rows = [
+    { label: "Travel cost reduction", get: (r) => `${r.improvementPct.toFixed(1)}%` },
+    { label: "Labor time reduction", get: (r) => `${pctReduction(r.metrics.baseline.laborTime, r.metrics.optimized.laborTime).toFixed(1)}%` },
+    { label: "Replenishment effort reduction", get: (r) => `${pctReduction(r.metrics.baseline.replenishmentEffort, r.metrics.optimized.replenishmentEffort).toFixed(1)}%` },
+    { label: "Congestion index", get: (r) => `${r.metrics.optimized.congestionIndex.toFixed(2)}×` },
+    ...(anySpace ? [{ label: "Space utilization", get: (r) => (r.metrics.optimized.spaceUtilizationPct != null ? `${r.metrics.optimized.spaceUtilizationPct.toFixed(0)}%` : "—") }] : []),
+    ...(anyMoved ? [{ label: "SKUs moved", get: (r) => (r.metrics.optimized.skusMoved != null ? `${r.metrics.optimized.skusMoved.toLocaleString()} of ${r.metrics.optimized.skusWithCurrentLocation.toLocaleString()}` : "—") }] : []),
+  ];
+
+  return (
+    <div style={{ marginTop: 20 }}>
+      <div className="field-label">Compare presets</div>
+      <p style={{ color: "var(--text-dim)", fontSize: 12, marginBottom: 10 }}>
+        Same data, run under each preset — click a column to switch the detailed view above to that option.
+      </p>
+      <div className="table-wrap">
+        <table className="assign-table">
+          <thead>
+            <tr>
+              <th>KPI</th>
+              {names.map((name) => (
+                <th
+                  key={name}
+                  style={{ cursor: "pointer", color: name === activePreset ? "var(--accent)" : undefined }}
+                  onClick={() => onSelect(name)}
+                >
+                  {name}{name === activePreset ? " ●" : ""}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((row) => (
+              <tr key={row.label}>
+                <td style={{ color: "var(--text-dim)" }}>{row.label}</td>
+                {names.map((name) => (
+                  <td key={name}>{row.get(presetResults[name])}</td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
 function downloadAssignmentsCsv(assignments) {
   const header = "sku,velocity,location,distance\n";
   const rows = assignments.map((a) => `${a.sku},${a.velocity},${a.location},${a.distance}`).join("\n");
@@ -621,6 +683,7 @@ export default function Simulator({ user }) {
 
   const [running, setRunning] = useState(false);
   const [result, setResult] = useState(null);
+  const [presetResults, setPresetResults] = useState(null);
   const [history, setHistory] = useState([]);
   const [historyLoaded, setHistoryLoaded] = useState(false);
 
@@ -733,7 +796,20 @@ export default function Simulator({ user }) {
     setResult(null);
     await new Promise((r) => setTimeout(r, 700)); // let the UI show the "running" state
     const affinity = orders ? computeAffinity(orders) : new Map();
-    const res = runOptimization(effectiveSkus, effectiveLayout, { weights, affinity });
+
+    // Runs every named preset (plus the current custom weights, if the
+    // user fine-tuned away from a preset) on the same data, so results
+    // can be compared side by side instead of only seeing the one
+    // currently selected.
+    const weightsToRun = { ...WEIGHT_PRESETS };
+    if (presetName === "Custom") weightsToRun.Custom = weights;
+    const allResults = {};
+    for (const [name, w] of Object.entries(weightsToRun)) {
+      allResults[name] = runOptimization(effectiveSkus, effectiveLayout, { weights: w, affinity });
+    }
+    setPresetResults(allResults);
+
+    const res = allResults[presetName];
     setResult(res);
     setRunning(false);
 
@@ -758,6 +834,15 @@ export default function Simulator({ user }) {
       improvementPct: res.improvementPct,
       userEmail: user?.email,
     });
+  }
+
+  // Instantly swap the detailed view to an already-computed preset result
+  // (from the comparison table) without re-running the optimization.
+  function switchToPreset(name) {
+    if (!presetResults?.[name]) return;
+    setPresetName(name);
+    if (WEIGHT_PRESETS[name]) setWeights(WEIGHT_PRESETS[name]);
+    setResult(presetResults[name]);
   }
 
   return (
@@ -1000,6 +1085,38 @@ export default function Simulator({ user }) {
                       <div className="value">{result.improvementPct.toFixed(1)}%</div>
                     </div>
                     <div className="stat-box">
+                      <div className="label">Labor time reduction</div>
+                      <div className="value" style={{ color: "var(--teal)", fontSize: 22 }}>
+                        {pctReduction(result.metrics.baseline.laborTime, result.metrics.optimized.laborTime).toFixed(1)}%
+                      </div>
+                    </div>
+                    <div className="stat-box">
+                      <div className="label">Replenishment effort reduction</div>
+                      <div className="value" style={{ color: "var(--teal)", fontSize: 22 }}>
+                        {pctReduction(result.metrics.baseline.replenishmentEffort, result.metrics.optimized.replenishmentEffort).toFixed(1)}%
+                      </div>
+                    </div>
+                    <div className="stat-box">
+                      <div className="label">Congestion index</div>
+                      <div className="value" style={{ color: result.metrics.optimized.congestionIndex <= 1.5 ? "var(--teal)" : "var(--accent)", fontSize: 22 }}>
+                        {result.metrics.optimized.congestionIndex.toFixed(2)}×
+                      </div>
+                    </div>
+                    {result.metrics.optimized.spaceUtilizationPct != null && (
+                      <div className="stat-box">
+                        <div className="label">Space utilization</div>
+                        <div className="value" style={{ color: "var(--teal)", fontSize: 22 }}>{result.metrics.optimized.spaceUtilizationPct.toFixed(0)}%</div>
+                      </div>
+                    )}
+                    {result.metrics.optimized.skusMoved != null && (
+                      <div className="stat-box">
+                        <div className="label">SKUs moved</div>
+                        <div className="value" style={{ color: "var(--slate)", fontSize: 22 }}>
+                          {result.metrics.optimized.skusMoved.toLocaleString()} <span style={{ fontSize: 13, color: "var(--text-dim)" }}>of {result.metrics.optimized.skusWithCurrentLocation.toLocaleString()}</span>
+                        </div>
+                      </div>
+                    )}
+                    <div className="stat-box">
                       <div className="label">Baseline cost</div>
                       <div className="value" style={{ color: "var(--slate)", fontSize: 20 }}>{Math.round(result.baselineCost).toLocaleString()}</div>
                     </div>
@@ -1008,6 +1125,12 @@ export default function Simulator({ user }) {
                       <div className="value" style={{ color: "var(--teal)", fontSize: 20 }}>{Math.round(result.optimizedCost).toLocaleString()}</div>
                     </div>
                   </div>
+                  <p style={{ color: "var(--text-dim)", fontSize: 11, marginTop: 6 }}>
+                    Congestion index: peak-aisle-load ÷ average-aisle-load — 1.00× means demand is perfectly spread
+                    across aisles, higher means picks concentrate in fewer aisles.
+                  </p>
+
+                  <PresetComparisonTable presetResults={presetResults} activePreset={presetName} onSelect={switchToPreset} />
 
                   <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginTop: 14 }}>
                     {activeFactorLabels.length === 0 && !orders && (

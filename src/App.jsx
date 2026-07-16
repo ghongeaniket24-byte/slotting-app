@@ -196,7 +196,7 @@ export default function App() {
         .history-meta { color: var(--text-dim); font-family: 'IBM Plex Mono', monospace; font-size: 11px; }
         .empty-note { color: var(--text-dim); font-size: 12px; }
 
-        .stat-row { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 12px; margin-top: 16px; }
+        .stat-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin-top: 16px; }
         .stat-box { background: var(--panel-2); border: 1px solid var(--line); border-radius: 10px; padding: 14px; }
         .stat-box .label { font-size: 11px; text-transform: uppercase; color: var(--text-dim); letter-spacing: 0.05em; margin-bottom: 6px; }
         .stat-box .value { font-family: 'IBM Plex Mono', monospace; font-size: 22px; font-weight: 600; }

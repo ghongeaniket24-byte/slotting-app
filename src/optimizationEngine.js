@@ -273,12 +273,89 @@ function weightedOptimization(skus, locations, weights, affinity) {
   };
 }
 
+// Real KPIs computed from an assignment list, independent of which
+// weights produced it -- so every preset (including the fast legacy path,
+// which doesn't compute any of this internally) reports on the same
+// footing. congestionIndex is peak-aisle-load / average-aisle-load (1.0 =
+// perfectly even, higher = more concentrated); spaceUtilizationPct is
+// null when no location has a capacity value (nothing to report, not 0%).
+function computeMetrics(assignmentList, skus, locations) {
+  const skuById = new Map(skus.map((s) => [s.id, s]));
+  const locationById = new Map(locations.map((l) => [l.id, l]));
+  const maxWeightVal = maxOf(skus, (s) => s.weight ?? 1);
+
+  let travelCost = 0;
+  let laborTime = 0;
+  let replenishmentEffort = 0;
+  let spaceSum = 0;
+  let spaceCount = 0;
+  const aisleLoad = new Map();
+
+  for (const a of assignmentList) {
+    const sku = skuById.get(a.sku);
+    const loc = locationById.get(a.location);
+    if (!sku || !loc) continue;
+    const pickFrequency = sku.pickFrequency ?? sku.velocity;
+    const weight = sku.weight ?? 1;
+    const volume = sku.volume ?? 1;
+    const handlingFactor = 1 + (weight / maxWeightVal) * 0.5;
+
+    travelCost += a.velocity * a.distance;
+    laborTime += pickFrequency * a.distance * handlingFactor;
+    replenishmentEffort += pickFrequency * a.distance;
+    aisleLoad.set(loc.aisle, (aisleLoad.get(loc.aisle) || 0) + a.velocity);
+    if (loc.capacity != null) {
+      spaceSum += Math.min(1, volume / loc.capacity);
+      spaceCount++;
+    }
+  }
+
+  const totalVelocity = assignmentList.reduce((sum, a) => sum + a.velocity, 0) || 1;
+  const numAisles = aisleLoad.size || 1;
+  let maxAisleLoad = 0;
+  for (const v of aisleLoad.values()) if (v > maxAisleLoad) maxAisleLoad = v;
+  const avgAisleLoad = totalVelocity / numAisles;
+
+  return {
+    travelCost,
+    laborTime,
+    replenishmentEffort,
+    congestionIndex: avgAisleLoad > 0 ? maxAisleLoad / avgAisleLoad : 1,
+    spaceUtilizationPct: spaceCount > 0 ? (spaceSum / spaceCount) * 100 : null,
+  };
+}
+
+// How many SKUs actually changed location vs. their uploaded
+// currentLocation -- only meaningful (non-null) when at least one SKU has
+// that field set.
+function computeSkusMoved(assignmentList, skus) {
+  const skuById = new Map(skus.map((s) => [s.id, s]));
+  let moved = 0;
+  let withCurrentLocation = 0;
+  for (const a of assignmentList) {
+    const sku = skuById.get(a.sku);
+    if (!sku?.currentLocation) continue;
+    withCurrentLocation++;
+    if (sku.currentLocation !== a.location) moved++;
+  }
+  return { skusMoved: withCurrentLocation > 0 ? moved : null, skusWithCurrentLocation: withCurrentLocation };
+}
+
 export function runOptimization(skus, locations, options = {}) {
   const weights = { ...DEFAULT_WEIGHTS, ...(options.weights || {}) };
   const affinity = options.affinity || new Map();
 
-  if (isDefaultScenario(skus, locations, weights, affinity)) {
-    return legacyOptimization(skus, locations);
-  }
-  return weightedOptimization(skus, locations, weights, affinity);
+  const base = isDefaultScenario(skus, locations, weights, affinity)
+    ? legacyOptimization(skus, locations)
+    : weightedOptimization(skus, locations, weights, affinity);
+
+  const { skusMoved, skusWithCurrentLocation } = computeSkusMoved(base.assignments, skus);
+
+  return {
+    ...base,
+    metrics: {
+      baseline: computeMetrics(base.baselineAssignments, skus, locations),
+      optimized: { ...computeMetrics(base.assignments, skus, locations), skusMoved, skusWithCurrentLocation },
+    },
+  };
 }
