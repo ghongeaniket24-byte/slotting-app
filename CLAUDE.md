@@ -151,13 +151,22 @@ vercel.json             — SPA rewrite (`/(.*)` → `/index.html`), needed
   copy of the original single-factor algorithm — rather than relying on
   the general formula happening to reduce to the same thing, so existing
   users/saved runs see byte-identical output unless they opt into the new
-  inputs. **Explicitly out of scope** for this pass (per the plan that
-  introduced it): what-if scenario re-runs, an explainable trade-off
-  report UI (labor-hours to relocate, payback period), and a true
-  time-based digital twin (picker-agent/forklift/congestion discrete-event
-  simulation) — all deferred to future, separately-scoped passes; this
-  pass's weights/constraints/assignment-cost data model was designed so
-  those build on top of it rather than requiring rework.
+  inputs. `runOptimization`'s return value also includes `metrics.baseline`
+  /`metrics.optimized` (via `computeMetrics`/`computeSkusMoved`) — real
+  KPIs computed from the resulting assignments regardless of which code
+  path produced them: labor time, replenishment effort, a congestion
+  index (peak-aisle-load ÷ average-aisle-load), space utilization % (null
+  unless location `capacity` data exists), and SKUs moved vs. their
+  uploaded `currentLocation` (null unless that data exists). `Simulator.jsx`
+  runs every named preset on each "Run simulation" click (not just the
+  selected one) and shows them side by side in `PresetComparisonTable`,
+  so a user can compare tradeoffs before committing — clicking a column
+  swaps the detailed view to that preset's already-computed result, no
+  re-run needed. **Explicitly out of scope** still (per the plan that
+  introduced this engine): what-if scenario re-runs, a full explainable
+  trade-off report (labor-hours to relocate a plan, payback period), and a
+  true time-based digital twin (picker-agent/forklift/congestion
+  discrete-event simulation) — see "Roadmap" below.
 - **Admin security model** — enforced by Postgres Row Level Security, not
   client-side checks. `admin_emails` and `usage_events` both have RLS
   policies keyed off an `is_admin(check_email)` SQL function
@@ -219,6 +228,33 @@ Supabase-side secrets (not in `.env.local`, set in the Supabase Dashboard):
    step, new optional inputs (weight, volume, pick frequency, category,
    current location, historical orders, location capacity/zone), and an
    active-factors summary on the results page.
+10. Added real multi-KPI reporting (labor time, replenishment effort,
+    congestion index, space utilization, SKUs moved — see "Optimization
+    model" above) and a side-by-side preset comparison table so all four
+    presets' results are visible at once, not just whichever is selected.
+
+## Roadmap — what's next
+Per the phased approach agreed when the multi-objective engine was built,
+still deliberately not started:
+1. **What-if scenarios** — re-run the model against modified inputs
+   ("demand doubles for these SKUs", "dedicate one aisle to e-commerce",
+   "new customer onboarded") and diff against the current plan. Should be
+   the next natural step now that `optimizationEngine.js` is a clean, pure
+   function taking `(skus, locations, { weights, affinity })` — a
+   what-if is just calling it again with a transformed copy of the inputs.
+2. **Explainable trade-off report** — turn the KPIs now on the results
+   page into a narrative summary in the style of "Move 42 SKUs, 18%
+   walking reduction, 14% picking time reduction, 9 labor-hours to
+   relocate, ~3 week payback" — the underlying numbers (SKUs moved,
+   %reductions) already exist from the multi-KPI work; this is mostly a
+   reporting/UI layer plus a labor-hours-per-move and cost-per-labor-hour
+   assumption to convert into payback time.
+3. **True time-based digital twin** — picker-agent routes, congestion as
+   a discrete-event simulation (not the current static peak/average
+   proxy), forklift replenishment runs, shift scheduling. A separate,
+   larger engineering project — likely needs its own architecture
+   discussion (e.g. whether it stays client-side or needs a backend) before
+   starting, not just an incremental addition to `optimizationEngine.js`.
 
 ## Known gaps vs. the eventual production version
 - `storage.js` is localStorage-only — the run-history *sidebar* stays
@@ -230,11 +266,6 @@ Supabase-side secrets (not in `.env.local`, set in the Supabase Dashboard):
   (verified fast even at Enterprise scale, ~90ms for 18k SKUs), but a real
   global-optimum solver for production use would still belong on a
   backend, not in the browser.
-- What-if scenario re-runs, the explainable trade-off report (labor-hours
-  to relocate, payback period), and a true time-based digital twin
-  (picker/forklift/congestion discrete-event simulation) are deliberately
-  not built yet — see "Optimization model" above for why they're
-  sequenced as separate future passes.
 - The contact form's sender is Resend's sandbox address
   (`onboarding@resend.dev`), which can only deliver to the Resend account
   owner's own verified email — fine for a single-owner prototype, but
