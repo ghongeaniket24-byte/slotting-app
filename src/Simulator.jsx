@@ -308,33 +308,14 @@ function HeatmapGrid({ maxAisle, maxBin, cells, legendLeft, legendRight, locatio
   );
 }
 
-// Small pictogram helpers reused across the floor plan zones.
-function Worker({ x, y, label }) {
-  return (
-    <g transform={`translate(${x},${y})`} opacity={0.85}>
-      <title>{label}</title>
-      <circle cx={0} cy={0} r={2.2} fill="var(--text-dim)" />
-      <path d="M -3,8 Q 0,3 3,8 L 3,10.5 L -3,10.5 Z" fill="var(--text-dim)" />
-    </g>
-  );
-}
-
-function PackageIcon({ x, y, size = 6 }) {
-  return <rect x={x} y={y} width={size} height={size} fill="var(--slate)" opacity={0.6} rx={0.8} />;
-}
-
 // Schematic building floor plan: an office corner, a dock wall with door
 // markers and trailers backed up to each door, rack rows (one per aisle)
 // running back from the dock with real aisle gaps between them for the
-// walking lane, a conveyor spine with an animated flow marker, and (on the
-// opposite side of the building, linked by a connecting conveyor) a sort
-// & pack zone with a loop sorter, a manual sort table, and a packing/
-// staging area -- staffed with simple worker markers. The existing
-// distance model (nearestDock + in-aisle depth) maps directly onto
-// "aisles spread along the dock wall, bins going deeper into each rack",
-// so the racking side is a physically-grounded reading of the same data
-// HeatmapGrid shows abstractly; the sort/pack side is illustrative context
-// (this app doesn't model sortation), same as the office corner. Bins are
+// walking lane, and a conveyor spine with an animated flow marker. The
+// existing distance model (nearestDock + in-aisle depth) maps directly
+// onto "aisles spread along the dock wall, bins going deeper into each
+// rack", so this is a physically-grounded reading of the same data
+// HeatmapGrid shows abstractly, not a separate simulation. Bins are
 // clickable (not just hoverable) so the same component works as an
 // inspectable model for both the layout preview and the results
 // comparison, not just a static picture.
@@ -349,11 +330,12 @@ function WarehouseFloorPlan({ maxAisle, maxBin, dockCount, cells }) {
   const dockWallHeight = 26;
   const truckHeight = 20;
   const margin = 20;
-  const sortZoneWidth = 150;
-  const sectionGap = 16;
 
   const fieldWidth = maxAisle * rackWidth + Math.max(0, maxAisle - 1) * aisleGap;
   const fieldHeight = maxBin * binHeight;
+  const totalWidth = fieldWidth + margin * 2;
+  const totalHeight = margin + headerHeight + fieldHeight + dockWallHeight + truckHeight + margin;
+
   const racksTop = margin + headerHeight;
   const dockWallY = racksTop + fieldHeight;
   const buildingBottom = dockWallY + dockWallHeight;
@@ -364,32 +346,6 @@ function WarehouseFloorPlan({ maxAisle, maxBin, dockCount, cells }) {
   const conveyorPath = `M ${conveyorX} ${dockWallY} L ${conveyorX} ${racksTop}`;
   const showAisleLabels = maxAisle <= 30;
 
-  const sortZoneX = margin + fieldWidth + sectionGap;
-  const sortZoneHeight = buildingBottom - margin;
-  const totalWidth = sortZoneX + sortZoneWidth + margin;
-  const totalHeight = margin + headerHeight + fieldHeight + dockWallHeight + truckHeight + margin;
-
-  // Loop sorter (top third of the sort zone) -- an elliptical conveyor
-  // loop with an animated marker tracing the full ellipse.
-  const loopBandH = sortZoneHeight * 0.38;
-  const loopCx = sortZoneX + sortZoneWidth / 2;
-  const loopCy = margin + loopBandH / 2 + 6;
-  const loopRx = sortZoneWidth / 2 - 16;
-  const loopRy = Math.max(10, loopBandH / 2 - 10);
-  const loopPath = `M ${loopCx + loopRx},${loopCy} A ${loopRx},${loopRy} 0 1,1 ${loopCx - loopRx},${loopCy} A ${loopRx},${loopRy} 0 1,1 ${loopCx + loopRx},${loopCy} Z`;
-
-  // Manual sort table (middle third).
-  const sortBandTop = margin + loopBandH;
-  const sortBandH = sortZoneHeight * 0.32;
-  const tableX = sortZoneX + 16;
-  const tableY = sortBandTop + 14;
-  const tableW = sortZoneWidth - 32;
-  const tableH = Math.max(14, sortBandH - 22);
-
-  // Pack & stage (bottom third).
-  const packBandTop = sortBandTop + sortBandH;
-  const packBandH = sortZoneHeight - loopBandH - sortBandH;
-
   return (
     <div style={{ marginTop: 18 }}>
       <div className="field-label">Building floor plan</div>
@@ -397,10 +353,8 @@ function WarehouseFloorPlan({ maxAisle, maxBin, dockCount, cells }) {
         viewBox={`0 0 ${totalWidth} ${totalHeight}`}
         style={{ width: "100%", height: "auto", maxHeight: 460, background: "var(--panel-2)", borderRadius: 10, border: "1px solid var(--line)" }}
       >
-        {/* Building outline (office header + racking + dock wall + sort/pack zone) */}
-        <rect x={margin - 4} y={margin - 4} width={sortZoneX + sortZoneWidth - margin + 8} height={buildingBottom - margin + 8} fill="none" stroke="var(--line)" strokeWidth={2} rx={4} />
-        {/* Interior partition between racking and sort/pack */}
-        <line x1={margin + fieldWidth + sectionGap / 2} y1={margin} x2={margin + fieldWidth + sectionGap / 2} y2={buildingBottom} stroke="var(--line)" strokeWidth={1} strokeDasharray="2 2" />
+        {/* Building outline (office header + racking + dock wall) */}
+        <rect x={margin - 4} y={margin - 4} width={fieldWidth + 8} height={buildingBottom - margin + 8} fill="none" stroke="var(--line)" strokeWidth={2} rx={4} />
 
         {/* Office corner */}
         <rect x={margin} y={margin} width={officeWidth} height={headerHeight - 6} fill="var(--panel)" stroke="var(--line)" strokeWidth={1} />
@@ -447,7 +401,6 @@ function WarehouseFloorPlan({ maxAisle, maxBin, dockCount, cells }) {
             </g>
           );
         })}
-        <Worker x={margin + Math.floor(maxAisle / 2) * (rackWidth + aisleGap) + rackWidth / 2 + 6} y={dockWallY - Math.floor(maxBin / 2) * binHeight} label="Picker" />
 
         {/* Dock wall, door markers, and trailers backed up to each door */}
         <rect x={margin} y={dockWallY} width={fieldWidth} height={dockWallHeight} fill="var(--panel)" stroke="var(--line)" strokeWidth={1} />
@@ -464,34 +417,6 @@ function WarehouseFloorPlan({ maxAisle, maxBin, dockCount, cells }) {
             </g>
           );
         })}
-        <Worker x={margin + fieldWidth * 0.15} y={buildingBottom - 8} label="Receiving" />
-
-        {/* Connector conveyor from racking output into the sort/pack zone */}
-        <line x1={margin + fieldWidth} y1={racksTop} x2={sortZoneX} y2={racksTop} stroke="var(--teal)" strokeWidth={2} strokeDasharray="3 3" opacity={0.35} />
-
-        {/* Loop sorter */}
-        <text x={loopCx} y={margin + 8} textAnchor="middle" fontSize="7" fill="var(--text-dim)">LOOP SORTER</text>
-        <ellipse cx={loopCx} cy={loopCy} rx={loopRx} ry={loopRy} fill="none" stroke="var(--teal)" strokeWidth={2} opacity={0.55} />
-        <circle r={2.5} fill="var(--teal)">
-          <animateMotion dur="4s" repeatCount="indefinite" path={loopPath} />
-        </circle>
-        <Worker x={loopCx + loopRx + 8} y={loopCy} label="Sorter operator" />
-
-        {/* Manual sort table */}
-        <text x={sortZoneX + sortZoneWidth / 2} y={sortBandTop + 8} textAnchor="middle" fontSize="7" fill="var(--text-dim)">MANUAL SORT</text>
-        <rect x={tableX} y={tableY} width={tableW} height={tableH} fill="var(--panel)" stroke="var(--line)" strokeWidth={1} rx={2} />
-        <PackageIcon x={tableX + tableW * 0.2} y={tableY + tableH / 2 - 3} />
-        <PackageIcon x={tableX + tableW * 0.46} y={tableY + tableH / 2 - 3} />
-        <PackageIcon x={tableX + tableW * 0.72} y={tableY + tableH / 2 - 3} />
-        <Worker x={tableX - 6} y={tableY + tableH / 2} label="Sorter" />
-        <Worker x={tableX + tableW + 6} y={tableY + tableH / 2} label="Sorter" />
-
-        {/* Pack & stage */}
-        <text x={sortZoneX + sortZoneWidth / 2} y={packBandTop + 8} textAnchor="middle" fontSize="7" fill="var(--text-dim)">PACK & STAGE</text>
-        <PackageIcon x={sortZoneX + 20} y={packBandTop + packBandH * 0.5} size={7} />
-        <PackageIcon x={sortZoneX + 32} y={packBandTop + packBandH * 0.5 + 3} size={7} />
-        <PackageIcon x={sortZoneX + 44} y={packBandTop + packBandH * 0.5} size={7} />
-        <Worker x={sortZoneX + sortZoneWidth - 24} y={packBandTop + packBandH * 0.55} label="Packer" />
       </svg>
       {selected && (
         <div className="panel" style={{ marginTop: 8, padding: "8px 12px", fontSize: 12 }}>
