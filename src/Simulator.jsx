@@ -7,7 +7,7 @@ import * as XLSX from "xlsx";
 import { Package, Warehouse, Upload, Download, Play, ChevronRight, ChevronLeft, Gauge, History, TrendingDown, Sparkles, AlertTriangle, Check } from "lucide-react";
 import { storage } from "./storage.js";
 import { logSimulationRun } from "./analyticsClient.js";
-import { seededRandom, runOptimization, computeAffinity, applyScenario, DEFAULT_WEIGHTS, WEIGHT_PRESETS } from "./optimizationEngine.js";
+import { seededRandom, runOptimization, computeAffinity, applyScenario, computeTradeoffReport, DEFAULT_TRADEOFF_ASSUMPTIONS, DEFAULT_WEIGHTS, WEIGHT_PRESETS } from "./optimizationEngine.js";
 
 // ---------------------------------------------------------------------------
 // Design tokens (see App.jsx's inline <style> for the full system -- this
@@ -699,6 +699,9 @@ export default function Simulator({ user }) {
   const [scenarioResult, setScenarioResult] = useState(null);
   const [scenarioRunning, setScenarioRunning] = useState(false);
 
+  const [tradeoffAssumptions, setTradeoffAssumptions] = useState(DEFAULT_TRADEOFF_ASSUMPTIONS);
+  const [showAssumptions, setShowAssumptions] = useState(false);
+
   const tier = TIERS[tierKey];
   const skuFileRef = useRef(null);
   const layoutFileRef = useRef(null);
@@ -878,6 +881,8 @@ export default function Simulator({ user }) {
     scenarioType === "zoneDedication" &&
     scenarioResult &&
     !effectiveSkus.some((s) => s.category === (scenarioCategory || "reserved"));
+
+  const tradeoffReport = result ? computeTradeoffReport(result, tradeoffAssumptions) : null;
 
   return (
     <>
@@ -1113,6 +1118,90 @@ export default function Simulator({ user }) {
 
               {result && !running && (
                 <>
+                  <div className="panel" style={{ marginBottom: 16, borderColor: "var(--accent)" }}>
+                    <div className="field-label">Recommendation</div>
+                    <p style={{ fontSize: 14, lineHeight: 1.7 }}>
+                      {tradeoffReport.skusMoved != null ? (
+                        <>Move <strong style={{ color: "var(--accent)" }}>{tradeoffReport.skusMoved.toLocaleString()} of {tradeoffReport.skusWithCurrentLocation.toLocaleString()} SKUs</strong> to their new locations. </>
+                      ) : (
+                        <>This is an initial slotting plan — upload current locations (Demand data step) to also see relocation effort and payback. </>
+                      )}
+                      Estimated <strong style={{ color: "var(--teal)" }}>{tradeoffReport.travelReductionPct.toFixed(0)}%</strong> walking reduction,{" "}
+                      <strong style={{ color: "var(--teal)" }}>{tradeoffReport.laborReductionPct.toFixed(0)}%</strong> picking time reduction
+                      {tradeoffReport.hoursSavedPerPeriod > 0 && (
+                        <> — about <strong>{tradeoffReport.hoursSavedPerPeriod.toFixed(1)} labor-hours</strong> (~${tradeoffReport.dollarsSavedPerPeriod.toFixed(0)}) saved per {tradeoffAssumptions.periodLabel}</>
+                      )}.
+                      {tradeoffReport.relocationHours != null && (
+                        <>
+                          {" "}One-time relocation effort: <strong>~{tradeoffReport.relocationHours.toFixed(1)} labor-hours</strong> (~${tradeoffReport.relocationCost.toFixed(0)}).{" "}
+                          {tradeoffReport.paybackPeriods != null ? (
+                            <>Expected payback: <strong style={{ color: "var(--accent)" }}>~{tradeoffReport.paybackPeriods < 1 ? "under 1" : tradeoffReport.paybackPeriods.toFixed(1)} {tradeoffAssumptions.periodLabel}{tradeoffReport.paybackPeriods >= 2 ? "s" : ""}</strong>.</>
+                          ) : (
+                            <>Payback period not calculable at these assumptions (no net savings).</>
+                          )}
+                        </>
+                      )}
+                    </p>
+
+                    <button className="btn" onClick={() => setShowAssumptions((v) => !v)} style={{ marginTop: 4 }}>
+                      {showAssumptions ? "Hide" : "Adjust"} assumptions
+                    </button>
+
+                    {showAssumptions && (
+                      <div className="num-row" style={{ gridTemplateColumns: "1fr 1fr 1fr 1fr", marginTop: 12 }}>
+                        <div>
+                          <label className="field-label">Seconds / distance unit</label>
+                          <input
+                            className="num-input"
+                            type="number"
+                            min="0.1"
+                            step="0.1"
+                            value={tradeoffAssumptions.secondsPerDistanceUnit}
+                            onChange={(e) => setTradeoffAssumptions((a) => ({ ...a, secondsPerDistanceUnit: Number(e.target.value) || 0 }))}
+                          />
+                        </div>
+                        <div>
+                          <label className="field-label">Pick data is per</label>
+                          <select
+                            className="num-input"
+                            value={tradeoffAssumptions.periodLabel}
+                            onChange={(e) => setTradeoffAssumptions((a) => ({ ...a, periodLabel: e.target.value }))}
+                          >
+                            <option value="day">Day</option>
+                            <option value="week">Week</option>
+                            <option value="month">Month</option>
+                          </select>
+                        </div>
+                        <div>
+                          <label className="field-label">Labor cost / hour ($)</label>
+                          <input
+                            className="num-input"
+                            type="number"
+                            min="0"
+                            step="1"
+                            value={tradeoffAssumptions.laborCostPerHour}
+                            onChange={(e) => setTradeoffAssumptions((a) => ({ ...a, laborCostPerHour: Number(e.target.value) || 0 }))}
+                          />
+                        </div>
+                        <div>
+                          <label className="field-label">Hours / SKU relocation</label>
+                          <input
+                            className="num-input"
+                            type="number"
+                            min="0"
+                            step="0.05"
+                            value={tradeoffAssumptions.hoursPerRelocation}
+                            onChange={(e) => setTradeoffAssumptions((a) => ({ ...a, hoursPerRelocation: Number(e.target.value) || 0 }))}
+                          />
+                        </div>
+                      </div>
+                    )}
+                    <p style={{ color: "var(--text-dim)", fontSize: 11, marginTop: 8 }}>
+                      Walking/picking-time reductions are computed directly from this run. Hours, dollars, and payback
+                      are estimates based on the assumptions above — adjust them to match your real warehouse.
+                    </p>
+                  </div>
+
                   <div className="stat-row">
                     <div className="stat-box hero">
                       <div className="label">Travel cost reduction</div>

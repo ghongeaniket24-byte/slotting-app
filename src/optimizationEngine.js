@@ -408,3 +408,46 @@ export function applyScenario(skus, locations, scenario) {
 
   return { skus, locations };
 }
+
+// Explainable trade-off report: converts the metrics runOptimization
+// already computes into the "Move 42 SKUs, 18% walking reduction, 9
+// labor-hours to relocate, ~3 period payback" narrative. None of these
+// numbers are fabricated -- travel/labor reduction and SKUs-moved come
+// straight from result.metrics; the only new inputs are the physical/cost
+// assumptions needed to convert an abstract distance-time proxy into real
+// hours and dollars, which the model has no way to know on its own (the
+// warehouse's distance units aren't real feet/meters). These are exposed
+// to the user as adjustable, not baked in as fact.
+export const DEFAULT_TRADEOFF_ASSUMPTIONS = {
+  secondsPerDistanceUnit: 1, // walking-speed proxy: how many seconds one unit of "distance" costs
+  periodLabel: "day", // what pickFrequency/velocity are counted per -- just relabels the output, no unit math
+  laborCostPerHour: 25,
+  hoursPerRelocation: 0.25, // pull + move + re-slot + record one SKU
+};
+
+export function computeTradeoffReport(result, assumptions) {
+  const { secondsPerDistanceUnit, laborCostPerHour, hoursPerRelocation } = assumptions;
+  const { baseline, optimized } = result.metrics;
+
+  const laborTimeSaved = Math.max(0, baseline.laborTime - optimized.laborTime);
+  const hoursSavedPerPeriod = (laborTimeSaved * secondsPerDistanceUnit) / 3600;
+  const dollarsSavedPerPeriod = hoursSavedPerPeriod * laborCostPerHour;
+
+  const skusMoved = optimized.skusMoved; // null unless currentLocation data was provided
+  const relocationHours = skusMoved != null ? skusMoved * hoursPerRelocation : null;
+  const relocationCost = relocationHours != null ? relocationHours * laborCostPerHour : null;
+  const paybackPeriods =
+    relocationCost != null && dollarsSavedPerPeriod > 0 ? relocationCost / dollarsSavedPerPeriod : null;
+
+  return {
+    travelReductionPct: result.improvementPct,
+    laborReductionPct: baseline.laborTime > 0 ? ((baseline.laborTime - optimized.laborTime) / baseline.laborTime) * 100 : 0,
+    hoursSavedPerPeriod,
+    dollarsSavedPerPeriod,
+    skusMoved,
+    skusWithCurrentLocation: optimized.skusWithCurrentLocation,
+    relocationHours,
+    relocationCost,
+    paybackPeriods,
+  };
+}
