@@ -9,6 +9,7 @@ import { AccountMenu } from "./AccountMenu.jsx";
 import Sidebar from "./Sidebar.jsx";
 import GettingStarted from "./GettingStarted.jsx";
 import Simulator from "./Simulator.jsx";
+import DigitalTwin from "./DigitalTwin.jsx";
 import AdminPanel from "./AdminPanel.jsx";
 
 const PAGE_TITLES = {
@@ -237,6 +238,7 @@ export default function App() {
 
           {page === "getting-started" && <GettingStarted />}
           {page === "simulator" && <Simulator user={user} />}
+          {page === "digital-twin" && <DigitalTwin />}
           {page === "admin" && isAdmin && <AdminPanel user={user} />}
         </div>
       </div>

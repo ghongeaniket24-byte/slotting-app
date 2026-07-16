@@ -842,6 +842,17 @@ export default function Simulator({ user }) {
     } catch (e) {
       // best-effort — not critical to the demo
     }
+    try {
+      // Handoff for the Digital twin page -- it has no access to this
+      // component's local state, so the last plan is persisted the same
+      // way run history already is.
+      await storage.set(
+        "slotting_last_result",
+        JSON.stringify({ assignments: res.assignments, locations: effectiveLayout, metrics: res.metrics, tier: tier.label })
+      );
+    } catch (e) {
+      // best-effort
+    }
     logSimulationRun({
       tier: tier.label,
       skuCount: res.n,

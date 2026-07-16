@@ -1,10 +1,11 @@
-import { Warehouse, BookOpen, Gauge, Shield } from "lucide-react";
+import { Warehouse, BookOpen, Gauge, Activity, Shield } from "lucide-react";
 
 const OWNER_NAMES = "Aniket Ghonge, Anushka Dwivedi";
 
 const TABS = [
   { key: "getting-started", label: "Getting started", icon: BookOpen },
   { key: "simulator", label: "Simulator", icon: Gauge },
+  { key: "digital-twin", label: "Digital twin", icon: Activity },
   { key: "admin", label: "Admin", icon: Shield, adminOnly: true },
 ];
 
