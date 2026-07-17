@@ -10,11 +10,14 @@ import Sidebar from "./Sidebar.jsx";
 import GettingStarted from "./GettingStarted.jsx";
 import Simulator from "./Simulator.jsx";
 import DigitalTwin from "./DigitalTwin.jsx";
+import Owners from "./Owners.jsx";
 import AdminPanel from "./AdminPanel.jsx";
 
 const PAGE_TITLES = {
   "getting-started": "Getting Started",
   simulator: "Slotting Optimization Simulator",
+  "digital-twin": "Digital Twin",
+  owners: "Owners",
   admin: "Admin",
 };
 
@@ -239,6 +242,7 @@ export default function App() {
           {page === "getting-started" && <GettingStarted />}
           {page === "simulator" && <Simulator user={user} />}
           {page === "digital-twin" && <DigitalTwin />}
+          {page === "owners" && <Owners />}
           {page === "admin" && isAdmin && <AdminPanel user={user} />}
         </div>
       </div>
