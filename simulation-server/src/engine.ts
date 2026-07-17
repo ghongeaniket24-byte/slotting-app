@@ -16,6 +16,9 @@
 //   to keep the configuration surface small.
 // - No batch picking: each picker works one order start-to-finish before
 //   taking the next.
+// - Congestion tracks concurrent *picking* presence in an aisle (the
+//   [arrive, finish-pick) window), not travel-through -- a picker walking
+//   past an aisle doesn't count as occupying it.
 
 import type {
   SimulationInput,
@@ -23,10 +26,12 @@ import type {
   SimEvent,
   SimLocation,
   SimAssignment,
+  HourlyBucket,
 } from "./types.js";
 
 const FORKLIFT_SPEED_MULTIPLIER = 2;
 const EVENT_LOG_CAP = 500;
+const BUCKET_MINUTES = 60;
 
 function seededRandom(seed: number) {
   let s = seed;
@@ -144,6 +149,31 @@ export function runSimulation(input: SimulationInput): SimulationResult {
   const { locations, assignments, shift, replenishment, orderArrival } = input;
   const rand = seededRandom(orderArrival.randomSeed || 1);
 
+  const numBuckets = Math.max(1, Math.ceil(shift.durationMinutes / BUCKET_MINUTES));
+  function bucketDuration(bucketIdx: number): number {
+    const start = bucketIdx * BUCKET_MINUTES;
+    const end = Math.min(shift.durationMinutes, start + BUCKET_MINUTES);
+    return Math.max(0, end - start);
+  }
+  function bucketIndexFor(time: number): number {
+    return Math.min(numBuckets - 1, Math.max(0, Math.floor(time / BUCKET_MINUTES)));
+  }
+  // Splits a known [fromTime, toTime) interval (e.g. "picker busy doing X")
+  // across whichever hour buckets it overlaps, crediting `amountPerMinute`
+  // for however many minutes of that interval fall in each bucket.
+  function distributeToBuckets(buckets: number[], fromTime: number, toTime: number, amountPerMinute: number) {
+    let t = Math.max(0, fromTime);
+    const end = Math.min(toTime, shift.durationMinutes);
+    while (t < end) {
+      const idx = Math.floor(t / BUCKET_MINUTES);
+      if (idx >= buckets.length) break;
+      const bucketEnd = (idx + 1) * BUCKET_MINUTES;
+      const segEnd = Math.min(end, bucketEnd);
+      buckets[idx] += (segEnd - t) * amountPerMinute;
+      t = segEnd;
+    }
+  }
+
   const locById = new Map<string, SimLocation>(locations.map((l) => [l.id, l]));
   const allItems: OrderItem[] = assignments
     .map((a: SimAssignment) => {
@@ -173,18 +203,21 @@ export function runSimulation(input: SimulationInput): SimulationResult {
   const pendingOrders: Order[] = [];
   const replenishmentQueue: string[] = [];
 
-  // Time-weighted aisle occupancy: aisle -> { count, integral, lastChange }
-  const aisleState = new Map<number, { count: number; integral: number; lastChange: number }>();
-  function touchAisle(aisle: number, time: number, delta: number) {
-    let s = aisleState.get(aisle);
-    if (!s) {
-      s = { count: 0, integral: 0, lastChange: time };
-      aisleState.set(aisle, s);
+  const aisleBucketIntegral = new Map<number, number[]>();
+  function getAisleBuckets(aisle: number): number[] {
+    let arr = aisleBucketIntegral.get(aisle);
+    if (!arr) {
+      arr = new Array(numBuckets).fill(0);
+      aisleBucketIntegral.set(aisle, arr);
     }
-    s.integral += s.count * (time - s.lastChange);
-    s.count += delta;
-    s.lastChange = time;
+    return arr;
   }
+
+  const pickerBucketBusy = new Array(numBuckets).fill(0);
+  const forkliftBucketBusy = new Array(numBuckets).fill(0);
+  const ordersCompletedBucket = new Array(numBuckets).fill(0);
+  const picksCompletedBucket = new Array(numBuckets).fill(0);
+  const replenishmentTripsBucket = new Array(numBuckets).fill(0);
 
   const eventLog: SimEvent[] = [];
   function log(time: number, type: string, detail: string) {
@@ -198,7 +231,6 @@ export function runSimulation(input: SimulationInput): SimulationResult {
   const rate = orderArrival.totalOrders / shift.durationMinutes; // orders per minute
   let t = 0;
   let orderId = 0;
-  const orders: Order[] = [];
   while (orderId < orderArrival.totalOrders && t < shift.durationMinutes) {
     const gap = rate > 0 ? -Math.log(1 - rand()) / rate : shift.durationMinutes;
     t += gap;
@@ -209,7 +241,6 @@ export function runSimulation(input: SimulationInput): SimulationResult {
     );
     const items = weightedSample(allItems, weights, itemCount, rand);
     const order: Order = { id: orderId, arrivalTime: t, items, nextItemIndex: 0, currentPickerPos: 0 };
-    orders.push(order);
     queue.push({ time: t, type: "ORDER_ARRIVAL", payload: order });
     orderId++;
   }
@@ -229,6 +260,7 @@ export function runSimulation(input: SimulationInput): SimulationResult {
     if (order.nextItemIndex >= order.items.length) {
       // order complete
       ordersCompleted++;
+      ordersCompletedBucket[bucketIndexFor(atTime)]++;
       cycleTimeSum += atTime - order.arrivalTime;
       picker.idle = true;
       picker.currentOrder = null;
@@ -273,19 +305,21 @@ export function runSimulation(input: SimulationInput): SimulationResult {
       }
     } else if (ev.type === "PICKER_ARRIVE") {
       const { order, picker, item } = ev.payload as { order: Order; picker: Picker; item: OrderItem };
-      touchAisle(item.aisle, time, 1);
       const travelMinutes = Math.abs(order.currentPickerPos - item.distance) / shift.pickerSpeed;
+      distributeToBuckets(pickerBucketBusy, time - travelMinutes, time, 1);
       picker.busyMinutes += travelMinutes;
       picker.pos = item.distance;
       order.currentPickerPos = item.distance;
       const pickMinutes = shift.pickTimeSeconds / 60;
       picker.busyMinutes += pickMinutes;
+      distributeToBuckets(pickerBucketBusy, time, time + pickMinutes, 1);
+      distributeToBuckets(getAisleBuckets(item.aisle), time, time + pickMinutes, 1);
       log(time, "PICKER_ARRIVE", `picker ${picker.id} at ${item.locationId} for order ${order.id}`);
       queue.push({ time: time + pickMinutes, type: "PICKER_FINISH_PICK", payload: { order, picker, item } });
     } else if (ev.type === "PICKER_FINISH_PICK") {
       const { order, picker, item } = ev.payload as { order: Order; picker: Picker; item: OrderItem };
-      touchAisle(item.aisle, time, -1);
       picksCompleted++;
+      picksCompletedBucket[bucketIndexFor(time)]++;
       const remaining = (stock.get(item.locationId) ?? replenishment.initialStock) - 1;
       stock.set(item.locationId, remaining);
       if (remaining <= replenishment.triggerQuantity && !pendingReplenishment.has(item.locationId)) {
@@ -297,31 +331,64 @@ export function runSimulation(input: SimulationInput): SimulationResult {
       order.nextItemIndex++;
       advanceToNextItem(order, picker, time);
     } else if (ev.type === "FORKLIFT_ARRIVE") {
-      const { forklift, locationId } = ev.payload as { forklift: Forklift; locationId: string; startTime: number };
+      const { forklift, locationId, startTime } = ev.payload as { forklift: Forklift; locationId: string; startTime: number };
       const travelMinutes = (replenishment.sourceDistance + (locById.get(locationId)?.distance ?? 0)) / (shift.pickerSpeed * FORKLIFT_SPEED_MULTIPLIER);
+      distributeToBuckets(forkliftBucketBusy, startTime, time, 1);
       forklift.busyMinutes += travelMinutes;
       const replenishMinutes = replenishment.replenishTimeSeconds / 60;
       forklift.busyMinutes += replenishMinutes;
+      distributeToBuckets(forkliftBucketBusy, time, time + replenishMinutes, 1);
       queue.push({ time: time + replenishMinutes, type: "FORKLIFT_FINISH", payload: { forklift, locationId } });
     } else if (ev.type === "FORKLIFT_FINISH") {
       const { forklift, locationId } = ev.payload as { forklift: Forklift; locationId: string };
       stock.set(locationId, (stock.get(locationId) ?? 0) + replenishment.restockQuantity);
       pendingReplenishment.delete(locationId);
       replenishmentTripCount++;
+      replenishmentTripsBucket[bucketIndexFor(time)]++;
       forklift.idle = true;
       log(time, "FORKLIFT_FINISH", `restocked ${locationId}`);
       dispatchReplenishmentIfPossible(time);
     }
   }
 
-  // Close out aisle-occupancy integrals to the end of shift.
-  for (const s of aisleState.values()) {
-    s.integral += s.count * (shift.durationMinutes - s.lastChange);
+  const aisleBucketArrays = [...aisleBucketIntegral.values()];
+  function congestionForBucket(bucketIdx: number): number {
+    const dur = bucketDuration(bucketIdx) || 1;
+    const aisleAverages = aisleBucketArrays.map((arr) => arr[bucketIdx] / dur).filter((v) => v > 0);
+    if (aisleAverages.length === 0) return 1;
+    const peak = Math.max(...aisleAverages);
+    const avg = aisleAverages.reduce((a, b) => a + b, 0) / aisleAverages.length;
+    return avg > 0 ? peak / avg : 1;
   }
-  const aisleAverages = [...aisleState.values()].map((s) => s.integral / shift.durationMinutes);
-  const peak = aisleAverages.length ? Math.max(...aisleAverages) : 0;
-  const avg = aisleAverages.length ? aisleAverages.reduce((a, b) => a + b, 0) / aisleAverages.length : 0;
-  const congestionIndex = avg > 0 ? peak / avg : 1;
+
+  const hourlyBreakdown: HourlyBucket[] = Array.from({ length: numBuckets }, (_, i) => {
+    const dur = bucketDuration(i) || 1;
+    return {
+      hour: i,
+      startMinute: i * BUCKET_MINUTES,
+      endMinute: Math.min(shift.durationMinutes, (i + 1) * BUCKET_MINUTES),
+      ordersCompleted: ordersCompletedBucket[i],
+      picksCompleted: picksCompletedBucket[i],
+      congestionIndex: congestionForBucket(i),
+      pickerUtilizationPct: Math.min(100, (pickerBucketBusy[i] / (pickers.length * dur || 1)) * 100),
+      forkliftUtilizationPct: Math.min(100, (forkliftBucketBusy[i] / (forklifts.length * dur || 1)) * 100),
+      replenishmentTrips: replenishmentTripsBucket[i],
+    };
+  });
+
+  // Shift-aggregate figures are just the same per-bucket accounting summed
+  // (orders/picks/trips) or recomputed the same way over the full
+  // duration (congestion/utilization), so the aggregate and the hourly
+  // breakdown are always internally consistent with each other.
+  const congestionIndex = (() => {
+    const aisleAverages = aisleBucketArrays
+      .map((arr) => arr.reduce((a, b) => a + b, 0) / shift.durationMinutes)
+      .filter((v) => v > 0);
+    if (aisleAverages.length === 0) return 1;
+    const peak = Math.max(...aisleAverages);
+    const avg = aisleAverages.reduce((a, b) => a + b, 0) / aisleAverages.length;
+    return avg > 0 ? peak / avg : 1;
+  })();
 
   const pickerUtilizationPct =
     pickers.length > 0 ? (pickers.reduce((s, p) => s + p.busyMinutes, 0) / (pickers.length * shift.durationMinutes)) * 100 : 0;
@@ -337,6 +404,7 @@ export function runSimulation(input: SimulationInput): SimulationResult {
     forkliftUtilizationPct: Math.min(100, forkliftUtilizationPct),
     congestionIndex,
     replenishmentTripCount,
+    hourlyBreakdown,
     eventLog,
   };
 }

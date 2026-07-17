@@ -1,5 +1,8 @@
 import { useState, useEffect } from "react";
-import { Play, AlertTriangle } from "lucide-react";
+import { Play, AlertTriangle, ChevronDown, ChevronUp } from "lucide-react";
+import {
+  ComposedChart, Bar, Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer,
+} from "recharts";
 import { storage } from "./storage.js";
 
 const API_URL = import.meta.env.VITE_SIMULATION_API_URL || "http://localhost:8787";
@@ -7,6 +10,23 @@ const API_URL = import.meta.env.VITE_SIMULATION_API_URL || "http://localhost:878
 const DEFAULT_SHIFT = { durationMinutes: 480, pickerCount: 4, pickerSpeed: 60, pickTimeSeconds: 20 };
 const DEFAULT_REPLENISHMENT = { forkliftCount: 2, initialStock: 40, triggerQuantity: 10, restockQuantity: 30, replenishTimeSeconds: 90, sourceDistance: 2 };
 const DEFAULT_ORDER_ARRIVAL = { totalOrders: 200, minItemsPerOrder: 1, maxItemsPerOrder: 3, randomSeed: 1 };
+
+const TERMS = [
+  { term: "Orders completed", def: "Orders whose every item was picked before the shift ended." },
+  { term: "Orders backlogged", def: "Orders that arrived but never got assigned a picker before the shift ended — picker capacity ran out, not a data problem." },
+  { term: "Avg order cycle time", def: "Average time from an order arriving to its last item being picked, across completed orders only." },
+  { term: "Picker / forklift utilization", def: "% of total shift time that resource pool spent actively traveling, picking, or replenishing rather than idle." },
+  { term: "Congestion index", def: "Peak concurrent aisle occupancy ÷ average concurrent aisle occupancy, time-weighted. 1.0× = picking activity spread evenly across aisles; higher = concentrated in fewer aisles at the same time." },
+  { term: "Replenishment trips", def: "Completed forklift restocking runs — triggered when a location's simulated on-hand stock drops to or below the reorder trigger level you set." },
+];
+
+const MECHANICS = [
+  "Orders arrive via a Poisson-process approximation (randomized gaps between arrivals) spread across the shift, with the count you set in \"Total orders this shift.\"",
+  "Each order's items are sampled weighted by SKU velocity — busier SKUs show up in more orders, the same demand skew used everywhere else in this app.",
+  "Picker travel time = the difference in distance-from-dock between successive stops ÷ picker speed — a scalar-distance proxy, not true 2D pathing, consistent with how distance is used throughout the app.",
+  "Forklifts travel at a fixed 2× picker speed (not separately configurable, to keep the input list short) and only handle replenishment, not picking.",
+  "Each picker finishes one order completely before starting the next — no batch picking across multiple orders at once.",
+];
 
 function numField(label, value, onChange, opts = {}) {
   return (
@@ -35,6 +55,7 @@ export default function DigitalTwin() {
   const [running, setRunning] = useState(false);
   const [result, setResult] = useState(null);
   const [error, setError] = useState(null);
+  const [showMethodology, setShowMethodology] = useState(false);
 
   useEffect(() => {
     (async () => {
@@ -97,6 +118,25 @@ export default function DigitalTwin() {
             Using the last plan from <strong style={{ color: "var(--text)" }}>{plan.tier}</strong> —{" "}
             {plan.assignments.length.toLocaleString()} SKUs across {plan.locations.length.toLocaleString()} locations.
           </p>
+        )}
+
+        <button className="btn" onClick={() => setShowMethodology((v) => !v)} style={{ marginTop: 10 }}>
+          {showMethodology ? <ChevronUp size={13} /> : <ChevronDown size={13} />} How this works &amp; what the terms mean
+        </button>
+        {showMethodology && (
+          <div style={{ marginTop: 12 }}>
+            <div className="field-label">Simulation mechanics</div>
+            <ul style={{ margin: "0 0 14px", paddingLeft: 18, color: "var(--text-dim)", fontSize: 12, lineHeight: 1.7 }}>
+              {MECHANICS.map((m) => <li key={m}>{m}</li>)}
+            </ul>
+            <div className="field-label">Terms</div>
+            {TERMS.map((t) => (
+              <div key={t.term} style={{ marginBottom: 8 }}>
+                <div style={{ fontSize: 12, fontWeight: 600 }}>{t.term}</div>
+                <div style={{ fontSize: 12, color: "var(--text-dim)" }}>{t.def}</div>
+              </div>
+            ))}
+          </div>
         )}
       </div>
 
@@ -182,6 +222,57 @@ export default function DigitalTwin() {
                   the final assignment alone, the simulated figure from actual concurrent picker activity over the
                   shift. They won't match exactly — this is what the static proxy is standing in for.
                 </p>
+              </div>
+
+              <div className="panel" style={{ marginTop: 16 }}>
+                <div className="field-label">Hour-by-hour breakdown</div>
+                <div style={{ height: 240 }}>
+                  <ResponsiveContainer width="100%" height="100%">
+                    <ComposedChart data={result.hourlyBreakdown} margin={{ top: 10, right: 10, left: 0, bottom: 0 }}>
+                      <CartesianGrid strokeDasharray="3 3" stroke="#2a3341" vertical={false} />
+                      <XAxis dataKey="hour" tickFormatter={(h) => `Hr ${h + 1}`} tick={{ fill: "#94a0b2", fontSize: 11 }} axisLine={{ stroke: "#2a3341" }} tickLine={false} />
+                      <YAxis yAxisId="left" tick={{ fill: "#94a0b2", fontSize: 11 }} axisLine={false} tickLine={false} label={{ value: "Orders", angle: -90, position: "insideLeft", fill: "#94a0b2", fontSize: 11 }} />
+                      <YAxis yAxisId="right" orientation="right" tick={{ fill: "#94a0b2", fontSize: 11 }} axisLine={false} tickLine={false} label={{ value: "Congestion ×", angle: 90, position: "insideRight", fill: "#94a0b2", fontSize: 11 }} />
+                      <Tooltip
+                        contentStyle={{ background: "#1d2430", border: "1px solid #2a3341", borderRadius: 8, fontSize: 12 }}
+                        labelStyle={{ color: "#e9ecf1" }}
+                        labelFormatter={(h) => `Hour ${h + 1}`}
+                      />
+                      <Legend wrapperStyle={{ fontSize: 11 }} />
+                      <Bar yAxisId="left" dataKey="ordersCompleted" name="Orders completed" fill="#7c8798" radius={[4, 4, 0, 0]} />
+                      <Line yAxisId="right" type="monotone" dataKey="congestionIndex" name="Congestion ×" stroke="#ff7a29" strokeWidth={2} dot={false} />
+                    </ComposedChart>
+                  </ResponsiveContainer>
+                </div>
+
+                <div className="table-wrap" style={{ marginTop: 12 }}>
+                  <table className="assign-table">
+                    <thead>
+                      <tr>
+                        <th>Hour</th>
+                        <th>Orders</th>
+                        <th>Picks</th>
+                        <th>Congestion</th>
+                        <th>Picker util.</th>
+                        <th>Forklift util.</th>
+                        <th>Replen. trips</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {result.hourlyBreakdown.map((b) => (
+                        <tr key={b.hour}>
+                          <td>{b.startMinute}–{b.endMinute} min</td>
+                          <td>{b.ordersCompleted}</td>
+                          <td>{b.picksCompleted}</td>
+                          <td>{b.congestionIndex.toFixed(2)}×</td>
+                          <td>{b.pickerUtilizationPct.toFixed(0)}%</td>
+                          <td>{b.forkliftUtilizationPct.toFixed(0)}%</td>
+                          <td>{b.replenishmentTrips}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
               </div>
             </>
           )}

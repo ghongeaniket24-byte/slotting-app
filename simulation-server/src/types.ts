@@ -53,6 +53,21 @@ export interface SimEvent {
   detail: string;
 }
 
+// One 60-minute (or shorter, for a partial final hour) slice of the
+// shift, so trends over the day are visible rather than only a single
+// shift-aggregate number.
+export interface HourlyBucket {
+  hour: number; // 0-indexed
+  startMinute: number;
+  endMinute: number;
+  ordersCompleted: number;
+  picksCompleted: number;
+  congestionIndex: number;
+  pickerUtilizationPct: number;
+  forkliftUtilizationPct: number;
+  replenishmentTrips: number;
+}
+
 export interface SimulationResult {
   ordersCompleted: number;
   ordersBacklogged: number;
@@ -62,5 +77,6 @@ export interface SimulationResult {
   forkliftUtilizationPct: number;
   congestionIndex: number;
   replenishmentTripCount: number;
+  hourlyBreakdown: HourlyBucket[];
   eventLog: SimEvent[];
 }
