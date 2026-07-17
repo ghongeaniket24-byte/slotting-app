@@ -21,7 +21,14 @@ artifact first, then converted to a standalone deployable app.
 - Analytics: `@vercel/analytics` (visitor tracking) plus a custom
   `usage_events` table in Supabase (page views / simulation runs, feeds the
   admin dashboard)
-- Hosting: Vercel, deployed from GitHub via git push (auto-deploy on push to `main`)
+- Digital twin backend: separate Node/TypeScript service in
+  `simulation-server/` (Express, discrete-event simulation engine) — see
+  "Digital twin" below
+- Hosting: Vercel (frontend), deployed from GitHub via git push
+  (auto-deploy on push to `main`); Render (simulation-server backend,
+  small always-on web service), also auto-deploys on push to `main`
+  since Render watches the same connected GitHub repo/branch, with its
+  Root Directory set to `simulation-server`
 - Version control: git + GitHub Desktop (owner is new to git — prefer
   explaining/using simple git commands, avoid rebase/force-push unless
   truly necessary, and explain destructive commands before running them)
@@ -31,6 +38,10 @@ artifact first, then converted to a standalone deployable app.
 - `npm run build` — production build
 - `npm run preview` — serve the production build locally
 - No test suite and no lint script are configured in this repo.
+- `simulation-server/`: `npm run dev` (tsx watch, http://localhost:8787),
+  `npm run build` (tsc → `dist/`), `npm start` (run the build). Separate
+  `package.json`/`node_modules` from the frontend — run npm commands
+  from inside that directory.
 
 ## Current file structure
 ```
@@ -42,8 +53,9 @@ src/
                         state that switches between the four sections.
                         Default page is "getting-started".
   Sidebar.jsx          — persistent left nav (Getting started / Simulator
-                        / Admin tabs — Admin only shown when isAdmin) that
-                        drives `page`; owns the owner banner display too
+                        / Digital twin / Admin tabs — Admin only shown
+                        when isAdmin) that drives `page`; owns the owner
+                        banner display too
   Simulator.jsx        — the tool itself: tier picker, demand data input
                         (default/CSV/XLSX upload, now with optional
                         weight/pick-frequency/current-location/category
@@ -70,6 +82,17 @@ src/
                         `seededRandom`.
   GettingStarted.jsx   — static page explaining the methodology and tiers
                         (the default landing page)
+  DigitalTwin.jsx       — the "Digital twin" page: reads the last
+                        computed plan out of `storage.js` (written by
+                        `Simulator.jsx`'s `runSimulation()`), shift/
+                        replenishment/order-arrival config inputs, a
+                        "Run digital twin simulation" button that POSTs
+                        to `simulation-server` (`VITE_SIMULATION_API_URL`),
+                        a KPI stat row, a static-vs-simulated congestion
+                        comparison, an hour-by-hour breakdown (chart +
+                        table), and a collapsible "How this works & what
+                        the terms mean" methodology panel. All simulation
+                        math lives in `simulation-server/`, not here.
   AccountMenu.jsx      — Amazon-style "Hello, ..." dropdown, sign in/out
                         (magic link) only — page navigation lives in
                         Sidebar.jsx, not here
@@ -115,14 +138,34 @@ vercel.json             — SPA rewrite (`/(.*)` → `/index.html`), needed
                         once the app gained a second route (`/admin`) —
                         without it, a direct browser hit or refresh on
                         /admin 404s on Vercel's static hosting
+simulation-server/       — separate Node/TypeScript service (own
+                        package.json), deployed independently to Render.
+  src/types.ts            — shared input/output contract: `SimulationInput`
+                        (locations, assignments, shift/replenishment/
+                        order-arrival config), `SimulationResult`
+                        (aggregate KPIs + `hourlyBreakdown: HourlyBucket[]`
+                        + a capped event log)
+  src/engine.ts           — the discrete-event simulation core, pure
+                        TypeScript, no framework dependency: an
+                        event-queue (binary min-heap) processes order
+                        arrivals (Poisson-process approximation,
+                        velocity-weighted SKU sampling), picker
+                        travel/pick events, and forklift replenishment
+                        events; also buckets everything into 60-minute
+                        intervals for the hourly breakdown (see "Digital
+                        twin" below)
+  src/server.ts           — minimal Express app, `POST /simulate`, CORS
+                        restricted to an explicit allow-list (localhost
+                        + the production Vercel URL, not a wildcard)
 ```
 
 ## Architecture notes
 - **App.jsx** is a shell, not the tool itself — don't add simulator logic
   here. It owns: the shared `<style>` block (all CSS classes used by every
   page), the `page` state machine (`"simulator" | "getting-started" |
-  "admin"`, default `"simulator"`), the contact modal, and the owner
-  banner. `isAdmin` (via `useIsAdmin`) is computed once here and passed
+  "digital-twin" | "admin"`, default `"getting-started"`), the contact
+  modal, and the owner banner. `isAdmin` (via `useIsAdmin`) is computed
+  once here and passed
   down to `AccountMenu` (to decide whether to show the Admin nav link) and
   used to gate rendering `<AdminPanel />` for the `"admin"` page — this is
   the actual security-relevant gate for the embedded page; the standalone
@@ -185,9 +228,38 @@ vercel.json             — SPA rewrite (`/(.*)` → `/index.html`), needed
   constants, since the model's distance units aren't real-world units on
   their own. When no `currentLocation` data was uploaded (`skusMoved` is
   null), the report degrades to an "initial plan" framing and omits
-  relocation/payback rather than fabricating a move count. **Explicitly
-  out of scope** still: a true time-based digital twin (picker-agent/
-  forklift/congestion discrete-event simulation) — see "Roadmap" below.
+  relocation/payback rather than fabricating a move count.
+- **Digital twin** (`simulation-server/engine.ts`, surfaced via
+  `DigitalTwin.jsx`) — a genuine time-based discrete-event simulation,
+  separate from `optimizationEngine.js`'s static KPI proxies. An
+  event-queue (binary min-heap, keyed by simulated minute) processes
+  order arrivals (Poisson-process approximation, SKU sampling weighted
+  by velocity — the same demand skew used everywhere else in the app),
+  picker travel (distance-from-dock delta ÷ picker speed — a
+  scalar-distance proxy, not true 2D pathing) and pick events, and
+  forklift replenishment triggered when a location's simulated on-hand
+  stock crosses the configured reorder threshold. Deliberate
+  simplifications, called out in-app rather than hidden: forklifts travel
+  at a fixed 2× picker speed and only replenish (never pick); each picker
+  finishes one order completely before starting the next (no batch
+  picking); congestion tracks picking-*presence* per aisle, not
+  travel-through. The engine also buckets everything into 60-minute
+  intervals (`hourlyBreakdown`) via an interval-distribution helper
+  (`distributeToBuckets`) so trends over the shift are visible, not just
+  a single aggregate — the shift-aggregate figures (`congestionIndex`,
+  `pickerUtilizationPct`, `forkliftUtilizationPct`) are recomputed from
+  the *same* underlying per-bucket accounting, so the two are always
+  internally consistent (verified: hourly `ordersCompleted`/
+  `picksCompleted`/`replenishmentTrips` sum exactly to the shift totals).
+  `DigitalTwin.jsx` shows the simulated congestion index side by side
+  with the static proxy from the Simulator results page (via the
+  `slotting_last_result` handoff in `storage.js`), rather than presenting
+  the new number as simply replacing the old one, plus a collapsible
+  panel explaining the mechanics and defining every term. **Explicitly
+  out of scope**, called out rather than faked: animated playback of
+  picker movement on the SVG floor plan (the event log is structured to
+  support this as a future follow-on), realistic 2D pathfinding/collision
+  physics, and multi-day/multi-shift scheduling (one shift per run).
 - **Admin security model** — enforced by Postgres Row Level Security, not
   client-side checks. `admin_emails` and `usage_events` both have RLS
   policies keyed off an `is_admin(check_email)` SQL function
@@ -206,6 +278,9 @@ vercel.json             — SPA rewrite (`/(.*)` → `/index.html`), needed
 ## Environment variables (set in Vercel project settings AND local .env.local)
 - `VITE_SUPABASE_URL`
 - `VITE_SUPABASE_ANON_KEY`
+- `VITE_SIMULATION_API_URL` — base URL of the deployed `simulation-server`
+  (Render), e.g. `https://slotting-app.onrender.com`; locally defaults to
+  `http://localhost:8787` if unset
 (Values are already configured in Vercel — under the PROJECT's own
 Environment Variables, not the Team/Shared ones, which caused a bug earlier
 when they were only set at the Shared level and not linked to this project.)
@@ -261,16 +336,35 @@ Supabase-side secrets (not in `.env.local`, set in the Supabase Dashboard):
     above) — the "Move N SKUs, X% walking reduction, Y labor-hours to
     relocate, ~Z day payback" narrative, with adjustable cost/time
     assumptions.
+13. Wrote and published a 2-page academic paper documenting the
+    methodology and citing prior work (de Koster/Le-Duc/Roodbergen 2007;
+    Frazelle 2001; Hardy/Littlewood/Pólya 1934; Garey & Johnson 1979;
+    Zipf 1949) — `Slotting_Optimization_Paper.docx`, outside the repo.
+14. Built the digital twin (see "Digital twin" above): a new
+    Node/TypeScript discrete-event simulation service
+    (`simulation-server/`), deployed on Render as its own always-on web
+    service, plus a new "Digital twin" page in the frontend
+    (`DigitalTwin.jsx`, added as a fourth Sidebar tab) that runs a real
+    time-based shift simulation against the last computed slotting plan
+    and compares simulated congestion against the static proxy.
+15. Added an hour-by-hour breakdown (chart + table) to the digital twin
+    results, and a collapsible panel explaining the simulation mechanics
+    and defining every term shown — see "Digital twin" above.
 
 ## Roadmap — what's next
-Per the phased approach agreed when the multi-objective engine was built,
-the last item deliberately not started yet:
-1. **True time-based digital twin** — picker-agent routes, congestion as
-   a discrete-event simulation (not the current static peak/average
-   proxy), forklift replenishment runs, shift scheduling. A separate,
-   larger engineering project — likely needs its own architecture
-   discussion (e.g. whether it stays client-side or needs a backend) before
-   starting, not just an incremental addition to `optimizationEngine.js`.
+No committed next item currently — the full original roadmap (admin,
+multi-objective optimization engine, what-if scenarios, trade-off report,
+academic paper, digital twin) is built and deployed. Known follow-ons
+flagged along the way but not started (raise with the owner before
+picking one up, not just because the option exists):
+- Animated playback of picker movement on the SVG floor plan, using the
+  digital twin's event log (structured to support this).
+- A true LP/OR-Tools/MILP solver for the optimization engine, instead of
+  the current greedy heuristic (see "Known gaps" below) — likely a
+  backend concern, not client-side.
+- Swapping `storage.js`'s localStorage-only run-history for a real
+  backend-persisted, cross-device history (separate from the
+  already-cross-user `usage_events` analytics).
 
 ## Known gaps vs. the eventual production version
 - `storage.js` is localStorage-only — the run-history *sidebar* stays
@@ -286,6 +380,10 @@ the last item deliberately not started yet:
   (`onboarding@resend.dev`), which can only deliver to the Resend account
   owner's own verified email — fine for a single-owner prototype, but
   would need a verified sending domain to notify anyone else.
+- The digital twin models one warehouse-wide picker pool and one forklift
+  pool with no zone/shift assignment, and (like the optimization engine)
+  doesn't model autonomous mobile robots — see "Digital twin" above for
+  the other deliberate simplifications called out in-app.
 
 ## Known gotchas encountered (so we don't repeat the debugging loop)
 - Windows: PowerShell blocks npm scripts by default — needed
@@ -349,6 +447,20 @@ the last item deliberately not started yet:
   white strip below short content. Fixed with `min-height: 100vh` instead,
   plus a `background` set directly on `<body>` in `index.html` as a
   fallback so there's no flash of white before React mounts either.
+- **Render "Root Directory" for a monorepo subdirectory must exist on the
+  branch Render is deploying** — a deploy attempt failed with "Root
+  directory 'simulation-server' does not exist, please check settings"
+  because that directory was committed locally but not yet pushed to
+  `main` (deliberately, to avoid a temporarily-broken production tab).
+  Push before expecting a Render deploy pointed at a subdirectory to
+  succeed; Render otherwise auto-redeploys on every push to the watched
+  branch, same as Vercel.
+- When testing `simulation-server` engine changes against a locally
+  running Vite dev server, remember to kill and restart any already-running
+  `npm run dev`/`node dist/server.js` process on port 8787 after rebuilding
+  — otherwise the browser silently hits the stale build. Find it with
+  `netstat -ano | grep ":8787"` (Windows) and stop it via PowerShell
+  `Stop-Process -Id <pid> -Force` before restarting.
 
 ## Owner's working style / preferences
 - Prefers Claude to make code edits directly / do the work, rather than
