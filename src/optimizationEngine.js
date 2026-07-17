@@ -164,11 +164,25 @@ function weightedOptimization(skus, locations, weights, affinity) {
   // naturally once locations run out.
   const locationById = new Map(locations.map((l) => [l.id, l]));
 
-  // Baseline ("generic putaway"): random among constraint-eligible
-  // locations -- random-but-valid vs optimized-and-valid stays fair.
+  const prioritized = [...skus].sort(
+    (a, b) => b.velocity + (b.pickFrequency ?? b.velocity) - (a.velocity + (a.pickFrequency ?? a.velocity))
+  );
+
+  // Baseline ("generic putaway"): the SAME SKUs the optimized pass will
+  // place (highest-priority first), dropped into random constraint-eligible
+  // locations instead of chosen ones -- random-but-valid vs
+  // optimized-and-valid stays a fair comparison. Deliberately iterates
+  // `prioritized`, not raw `skus` order: when there are more SKUs than
+  // locations (the normal case at every tier) and the SKU list isn't
+  // already sorted by velocity -- true for essentially all real uploaded
+  // data -- iterating raw upload order would let baseline and optimized
+  // end up scoring two different SKU subsets (baseline = whichever SKUs
+  // happen to appear first in the file, optimized = the highest-velocity
+  // ones), making the resulting cost totals incomparable rather than a
+  // real before/after measurement.
   const baselineRemaining = shuffle(locations);
   const baselineAssignments = [];
-  for (const s of skus) {
+  for (const s of prioritized) {
     if (baselineRemaining.length === 0) break;
     const idx = baselineRemaining.findIndex((l) => isEligible(s, l));
     if (idx === -1) continue;
@@ -185,10 +199,6 @@ function weightedOptimization(skus, locations, weights, affinity) {
   const totalVelocity = skus.reduce((sum, s) => sum + s.velocity, 0) || 1;
   let maxAffinityCount = 1;
   for (const m of affinity.values()) for (const v of m.values()) if (v > maxAffinityCount) maxAffinityCount = v;
-
-  const prioritized = [...skus].sort(
-    (a, b) => b.velocity + (b.pickFrequency ?? b.velocity) - (a.velocity + (a.pickFrequency ?? a.velocity))
-  );
 
   const remaining = [...locations];
   const aisleLoad = new Map();
