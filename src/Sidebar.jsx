@@ -1,4 +1,4 @@
-import { Warehouse, BookOpen, Gauge, Activity, Shield, Users } from "lucide-react";
+import { Warehouse, BookOpen, Gauge, Activity, Shield, Users, FileText } from "lucide-react";
 
 const OWNER_NAMES = "Aniket Ghonge, Anushka Dwivedi";
 
@@ -8,6 +8,7 @@ const TABS = [
   { key: "digital-twin", label: "Digital twin", icon: Activity },
   { key: "owners", label: "Owners", icon: Users },
   { key: "admin", label: "Admin", icon: Shield, adminOnly: true },
+  { key: "model-docs", label: "Model Documentation", icon: FileText },
 ];
 
 // Persistent left nav -- replaces the old dropdown-based page switcher.

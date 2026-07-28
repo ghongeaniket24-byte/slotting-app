@@ -11,6 +11,7 @@ import GettingStarted from "./GettingStarted.jsx";
 import Simulator from "./Simulator.jsx";
 import DigitalTwin from "./DigitalTwin.jsx";
 import Owners from "./Owners.jsx";
+import ModelDocumentation from "./ModelDocumentation.jsx";
 import AdminPanel from "./AdminPanel.jsx";
 
 const PAGE_TITLES = {
@@ -19,6 +20,7 @@ const PAGE_TITLES = {
   "digital-twin": "Digital Twin",
   owners: "Owners",
   admin: "Admin",
+  "model-docs": "Model Documentation",
 };
 
 function ContactModal({ onClose }) {
@@ -223,6 +225,24 @@ export default function App() {
         .running-note { display:flex; align-items:center; gap:9px; color: var(--text-dim); font-size:13px; margin-top:10px;}
         .spin { width:14px; height:14px; border-radius:50%; border:2px solid var(--line); border-top-color: var(--accent); animation: spin 0.8s linear infinite; }
         @keyframes spin { to { transform: rotate(360deg); } }
+
+        .doc-toc { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+        .doc-toc a { font-size: 11.5px; color: var(--text-dim); background: var(--panel-2); border: 1px solid var(--line); border-radius: 20px; padding: 4px 11px; text-decoration: none; }
+        .doc-toc a:hover { color: var(--text); border-color: var(--slate); }
+        .doc-section { scroll-margin-top: 16px; }
+        .doc-section h3 { font-size: 15px; margin: 0 0 6px; }
+        .doc-section h4 { font-size: 12.5px; margin: 16px 0 6px; color: var(--text-dim); text-transform: uppercase; letter-spacing: 0.04em; }
+        .doc-section + .doc-section { margin-top: 10px; padding-top: 22px; border-top: 1px solid var(--line); }
+        .code-block { background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; overflow-x: auto; font-family: 'IBM Plex Mono', monospace; font-size: 12px; line-height: 1.6; margin: 0 0 12px; white-space: pre; color: var(--text-dim); }
+        .callout-box { border: 1px solid var(--line); border-left: 3px solid var(--accent); background: var(--accent-dim); border-radius: 6px; padding: 12px 14px; margin: 10px 0; font-size: 13px; }
+        .callout-label { font-family: 'IBM Plex Mono', monospace; font-size: 10px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--accent); font-weight: 700; margin-bottom: 6px; }
+        .doc-timeline { border-left: 2px solid var(--line); margin: 10px 0; padding-left: 18px; }
+        .doc-timeline-item { position: relative; margin-bottom: 14px; }
+        .doc-timeline-item::before { content: ""; position: absolute; left: -23px; top: 5px; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
+        .doc-timeline-item .t-title { font-weight: 600; font-size: 13px; }
+        .doc-timeline-item .t-desc { color: var(--text-dim); font-size: 12px; margin-top: 2px; }
+        .doc-card-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; margin: 10px 0; }
+        .glossary-term { color: var(--text); font-weight: 600; }
       `}</style>
 
       <div className="app-shell">
@@ -244,6 +264,7 @@ export default function App() {
           {page === "digital-twin" && <DigitalTwin />}
           {page === "owners" && <Owners />}
           {page === "admin" && isAdmin && <AdminPanel user={user} />}
+          {page === "model-docs" && <ModelDocumentation />}
         </div>
       </div>
 
