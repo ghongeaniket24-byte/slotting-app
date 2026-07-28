@@ -147,6 +147,51 @@ const ENV_VAR_ROWS = [
   ["RESEND_API_KEY", "Supabase Edge Function secret", "Used by contact-owner (project-level secret, shared across all functions)"],
 ];
 
+const DATASET_SOURCE_ROWS = [
+  [
+    "UCI Online Retail II",
+    <a href="https://archive.ics.uci.edu/dataset/502/online+retail+ii" target="_blank" rel="noreferrer">archive.ics.uci.edu</a>,
+    "UK online gift retailer, real invoice-level transactions (2009–2011)",
+    "No login",
+  ],
+  [
+    "UCI Sales Transactions Weekly",
+    <a href="https://archive.ics.uci.edu/dataset/396/sales+transactions+dataset+weekly" target="_blank" rel="noreferrer">archive.ics.uci.edu</a>,
+    "811 products, 52 weeks of unit sales",
+    "No login",
+  ],
+  [
+    "Groceries basket dataset",
+    <a href="https://github.com/stedy/Machine-Learning-with-R-datasets/blob/master/groceries.csv" target="_blank" rel="noreferrer">github.com/stedy</a>,
+    "9,835 real grocery-store transactions, 169 items",
+    "No login",
+  ],
+  [
+    "Sample Superstore",
+    <a href="https://github.com/PacktPublishing/Learning-Tableau-10/blob/master/Chapter%2001/Superstore.csv" target="_blank" rel="noreferrer">github.com/PacktPublishing</a>,
+    "Tableau's well-known US retail order-line sample data",
+    "No login",
+  ],
+  [
+    "Instacart Market Basket Analysis",
+    <a href="https://www.kaggle.com/competitions/instacart-market-basket-analysis/data" target="_blank" rel="noreferrer">kaggle.com</a>,
+    "3.2M real grocery-delivery orders, 49,685 products",
+    "Kaggle login",
+  ],
+  [
+    "Olist Brazilian E-Commerce",
+    <a href="https://www.kaggle.com/datasets/olistbr/brazilian-ecommerce" target="_blank" rel="noreferrer">kaggle.com</a>,
+    "Real Brazilian marketplace orders, incl. product weight/dimensions",
+    "Kaggle login",
+  ],
+  [
+    "M5 Forecasting — Accuracy (Walmart)",
+    <a href="https://www.kaggle.com/competitions/m5-forecasting-accuracy/data" target="_blank" rel="noreferrer">kaggle.com</a>,
+    "5.4 years of daily unit sales, 3,049 items × 10 stores",
+    "Kaggle login",
+  ],
+];
+
 const VALIDATION_ROWS = [
   ["UCI Online Retail II", "4,985", "1,044,420", "23.5%", "1.58×→8.27×"],
   ["UCI Sales Transactions Weekly", "811", "—", "27.6%", "1.18×→1.57×"],
@@ -690,6 +735,20 @@ create function public.is_admin(check_email text) returns boolean
             numCols={["SKUs", "Order-lines", "Travel ↓ (Balanced)"]}
             rows={VALIDATION_ROWS}
           />
+
+          <h4>Where to get these datasets</h4>
+          <p style={{ color: "var(--text-dim)", fontSize: 13 }}>
+            All seven are public — direct links to the original source for each, so the exact same data
+            can be pulled and re-run independently. Four need no account at all; the three
+            Kaggle-hosted ones need a free Kaggle login before the download unlocks (two of those are
+            Kaggle <em>competitions</em> specifically, which also require accepting the competition
+            rules — a formality, not a submission).
+          </p>
+          <DocTable
+            headers={["Dataset", "Source", "What it is", "Access"]}
+            rows={DATASET_SOURCE_ROWS}
+          />
+
           <p style={{ color: "var(--text-dim)", fontSize: 13 }}>This produced three real findings:</p>
           <ol style={{ color: "var(--text-dim)", fontSize: 13, paddingLeft: 20 }}>
             <li><strong style={{ color: "var(--text)" }}>The baseline-comparison bug</strong> above — the headline result.</li>
