@@ -8,6 +8,7 @@ import { Package, Warehouse, Upload, Download, Play, ChevronRight, ChevronLeft, 
 import { storage } from "./storage.js";
 import { logSimulationRun } from "./analyticsClient.js";
 import { seededRandom, runOptimization, computeAffinity, applyScenario, computeTradeoffReport, DEFAULT_TRADEOFF_ASSUMPTIONS, DEFAULT_WEIGHTS, WEIGHT_PRESETS } from "./optimizationEngine.js";
+import { generateSkus, generateWarehouse, layoutSummary, LEVEL_SPECS } from "./warehouseData.js";
 
 // ---------------------------------------------------------------------------
 // Design tokens (see App.jsx's inline <style> for the full system -- this
@@ -51,6 +52,12 @@ export const TIERS = {
   },
 };
 
+// Every tier is a 4-level racking layout: aisles × bays × 4 levels
+// (L1 floor, L2–L3 golden zone, L4 top), with dock doors on the front wall
+// and travel distance in feet. The SKU catalog is a realistic product set
+// (see warehouseData.js) — real product types with dimensions, weights, and
+// ABC velocity classes, not generic SKU-1…SKU-n placeholders.
+
 const STEPS = ["Company profile", "Demand data", "Warehouse layout", "Optimization settings", "Run & results"];
 
 const WEIGHT_LABELS = {
@@ -75,25 +82,20 @@ function pickTierForSkuCount(count) {
 }
 
 // ---------------------------------------------------------------------------
-// Synthetic data generation (stand-in for public datasets like Instacart /
-// M5 / Online Retail — same Zipf-like skew those exhibit)
+// Built-in data (a realistic model of a standard fulfillment center — see
+// warehouseData.js for the full data-honesty note). The catalog is real
+// product types with dimensions/weights and ABC velocity classes; the
+// layout is aisles × bays × 4 racking levels with dock doors and travel
+// distance in feet. It is NOT real data from any company.
 // ---------------------------------------------------------------------------
 
-function generateSkus(count, seed = 42) {
-  const rand = seededRandom(seed);
-  const skus = [];
-  for (let i = 0; i < count; i++) {
-    // Zipf-like decay so a small % of SKUs carry most of the order volume
-    const rank = i + 1;
-    const base = 1000 / Math.pow(rank, 0.85);
-    const noise = 0.7 + rand() * 0.6;
-    skus.push({
-      id: `SKU-${String(i + 1).padStart(5, "0")}`,
-      velocity: Math.max(1, Math.round(base * noise)),
-    });
-  }
-  return skus;
-}
+// SKU catalog and warehouse layout now live in warehouseData.js — a
+// realistic model of a standard fulfillment center (real product types
+// with dimensions/weights, 4-level racking with bay/level addresses, dock
+// doors, and travel distance in feet). generateSkus / generateWarehouse are
+// re-exported from there so the rest of this file (and the Digital Twin)
+// keeps the same call sites. See warehouseData.js for the data-honesty note.
+export { generateSkus, generateWarehouse } from "./warehouseData.js";
 
 // Matches column headers loosely (case/space/underscore/hyphen-insensitive,
 // exact match preferred, substring match as a fallback) so real-world
@@ -195,22 +197,6 @@ function parseUploadedSkus(rows) {
   return skus.length ? skus : null;
 }
 
-function generateWarehouse(aisles, binsPerAisle, dockCount = 1) {
-  const locations = [];
-  for (let a = 0; a < aisles; a++) {
-    for (let b = 0; b < binsPerAisle; b++) {
-      // Distance from nearest dock: cross-aisle travel + in-aisle depth
-      const nearestDock = Math.min(...Array.from({ length: dockCount }, (_, d) => {
-        const dockAisle = (d / dockCount) * aisles;
-        return Math.abs(a - dockAisle);
-      }));
-      const distance = nearestDock * 6 + b * 1.4 + 3;
-      locations.push({ id: `A${a + 1}-B${b + 1}`, aisle: a + 1, bin: b + 1, distance: Math.round(distance * 10) / 10 });
-    }
-  }
-  return locations;
-}
-
 const LOCATION_ID_SYNONYMS = ["locationid", "location", "binid", "id"];
 const LOCATION_DISTANCE_SYNONYMS = ["distance", "dist", "distancefromdock"];
 const LOCATION_MAX_WEIGHT_SYNONYMS = ["maxweight", "weightcapacity", "weightlimit"];
@@ -223,6 +209,7 @@ function parseUploadedLayout(rows) {
   const distCol = findBestColumn(cols, LOCATION_DISTANCE_SYNONYMS);
   const aisleCol = findBestColumn(cols, ["aisle"]);
   const binCol = findBestColumn(cols, ["bin"]);
+  const levelCol = findBestColumn(cols, ["level"]);
   const maxWeightCol = findBestColumn(cols, LOCATION_MAX_WEIGHT_SYNONYMS);
   const capacityCol = findBestColumn(cols, LOCATION_CAPACITY_SYNONYMS);
   const zoneCol = findBestColumn(cols, LOCATION_ZONE_SYNONYMS);
@@ -232,10 +219,12 @@ function parseUploadedLayout(rows) {
     .map((r, i) => {
       const maxWeight = maxWeightCol ? Number(r[maxWeightCol]) : NaN;
       const capacity = capacityCol ? Number(r[capacityCol]) : NaN;
+      const level = levelCol ? Number(r[levelCol]) : NaN;
       return {
         id: String(r[idCol]),
         aisle: aisleCol ? Number(r[aisleCol]) : Math.floor(i / 10) + 1,
         bin: binCol ? Number(r[binCol]) : (i % 10) + 1,
+        ...(Number.isFinite(level) && { level }),
         distance: distCol ? Number(r[distCol]) : 5 + i * 0.5,
         ...(Number.isFinite(maxWeight) && { maxWeight }),
         ...(Number.isFinite(capacity) && { capacity }),
@@ -491,7 +480,16 @@ function WarehouseGrid({ locations, dockCount }) {
   const distances = locations.map((l) => l.distance);
   const minD = Math.min(...distances);
   const range = Math.max(...distances) - minD || 1;
-  const cells = new Map(locations.map((l) => [`${l.aisle}-${l.bin}`, { t: (l.distance - minD) / range, tooltip: `${l.id} — distance ${l.distance}` }]));
+  // Locations now span 4 racking levels per (aisle, bay); the floor plan
+  // shows the best (closest) level per bay, so the preview reads as a
+  // bird's-eye view of the building.
+  const cells = new Map();
+  for (const l of locations) {
+    const key = `${l.aisle}-${l.bin}`;
+    const t = (l.distance - minD) / range;
+    const prev = cells.get(key);
+    if (!prev || t < prev.t) cells.set(key, { t, tooltip: `${l.id} — ${l.distance} ft from dock` });
+  }
 
   return (
     <div style={{ marginTop: 18 }}>
@@ -511,11 +509,18 @@ function AssignmentHeatmap({ locations, assignments, dockCount, title }) {
   const maxBin = Math.max(...locations.map((l) => l.bin));
   const locById = new Map(locations.map((l) => [l.id, l]));
   const maxV = Math.max(...assignments.map((a) => a.velocity)) || 1;
+  // Locations span 4 racking levels per (aisle, bay); the floor plan colors
+  // each bay by the fastest SKU slotted into any of its levels, so the
+  // velocity pattern reads at a glance.
   const cells = new Map();
   for (const a of assignments) {
     const loc = locById.get(a.location);
     if (!loc) continue;
-    cells.set(`${loc.aisle}-${loc.bin}`, { t: 1 - a.velocity / maxV, tooltip: `${a.sku} — velocity ${a.velocity} @ ${loc.id}` });
+    const key = `${loc.aisle}-${loc.bin}`;
+    const prev = cells.get(key);
+    if (!prev || a.velocity > prev.velocity) {
+      cells.set(key, { t: 1 - a.velocity / maxV, velocity: a.velocity, tooltip: `${a.sku} — ${a.velocity} picks/day @ ${loc.id}` });
+    }
   }
   return (
     <div>
@@ -588,9 +593,14 @@ function PresetComparisonTable({
   );
 }
 
-function downloadAssignmentsCsv(assignments) {
-  const header = "sku,velocity,location,distance\n";
-  const rows = assignments.map((a) => `${a.sku},${a.velocity},${a.location},${a.distance}`).join("\n");
+function downloadAssignmentsCsv(assignments, skus) {
+  const byId = new Map((skus || []).map((s) => [s.id, s]));
+  const header = "sku,product,category,abc_class,picks_per_day,location,distance_ft\n";
+  const rows = assignments.map((a) => {
+    const s = byId.get(a.sku) || {};
+    const name = (s.name || "").replace(/"/g, '""');
+    return `${a.sku},"${name}",${s.category || ""},${s.abcClass || ""},${a.velocity},${a.location},${a.distance}`;
+  }).join("\n");
   const blob = new Blob([header + rows], { type: "text/csv" });
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
@@ -727,7 +737,7 @@ export default function Simulator({ user }) {
     setBuilderDocks(tier.dockCount);
   }, [tierKey]);
 
-  const effectiveSkus = skuSource === "upload" && skus ? skus : generateSkus(tier.skuCount, tierKey.length + 42);
+  const effectiveSkus = skuSource === "upload" && skus ? skus : generateSkus(tier.skuCount, tierKey.length + 42, tier.ordersPerDay);
   const effectiveLayout =
     layoutSource === "upload" && layout
       ? layout
@@ -917,7 +927,7 @@ export default function Simulator({ user }) {
                     <p className="sub">{t.sub}</p>
                     <div className="tier-stat"><span>SKUs</span><span>{t.skuCount.toLocaleString()}</span></div>
                     <div className="tier-stat"><span>Orders / day</span><span>{t.ordersPerDay.toLocaleString()}</span></div>
-                    <div className="tier-stat"><span>Aisles × bins</span><span>{t.aisles} × {t.binsPerAisle}</span></div>
+                    <div className="tier-stat"><span>Aisles × bays × levels</span><span>{t.aisles} × {t.binsPerAisle} × 4</span></div>
                     <div className="tier-stat"><span>Docks</span><span>{t.dockCount}</span></div>
                   </div>
                 ))}
@@ -941,9 +951,10 @@ export default function Simulator({ user }) {
 
               {skuSource === "default" && (
                 <p style={{ color: "var(--text-dim)", fontSize: 13 }}>
-                  Generates {tier.skuCount.toLocaleString()} SKUs with a realistic Zipf-like order-frequency skew —
-                  the same shape you'd see in Instacart Market Basket, M5 / Walmart, or UCI Online Retail: a small
-                  share of SKUs driving most order volume.
+                  A realistic catalog of {tier.skuCount.toLocaleString()} products — real product types with dimensions,
+                  weights, and ABC velocity classes — with a Zipf-like demand skew (a small share of SKUs driving most
+                  picks), the same shape seen in public retail datasets such as Instacart Market Basket, M5 / Walmart,
+                  and UCI Online Retail. It is a realistic model, not real data from any company.
                 </p>
               )}
 
@@ -990,8 +1001,10 @@ export default function Simulator({ user }) {
 
               {layoutSource === "default" && (
                 <p style={{ color: "var(--text-dim)", fontSize: 13 }}>
-                  {tier.aisles} aisles × {tier.binsPerAisle} bins, {tier.dockCount} dock{tier.dockCount > 1 ? "s" : ""} — a
-                  standard single-level layout sized for a {tier.label.toLowerCase()} operation.
+                  {tier.aisles} aisles × {tier.binsPerAisle} bays × 4 racking levels (L1 floor, L2–L3 golden zone, L4 top),{" "}
+                  {tier.dockCount} dock door{tier.dockCount > 1 ? "s" : ""} on the front wall — a standard fulfillment-center
+                  layout, {layoutSummary(tier.aisles, tier.binsPerAisle, tier.dockCount).toLocaleString()} pick faces, travel
+                  distance in feet. Bay width 8 ft, 12 ft pick aisle, rack height 12 ft.
                 </p>
               )}
 
@@ -1012,7 +1025,9 @@ export default function Simulator({ user }) {
                     </div>
                   </div>
                   <p style={{ color: "var(--text-dim)", fontSize: 12, marginTop: 12 }}>
-                    {builderAisles * builderBins} total locations. Distance from dock is modeled from cross-aisle travel plus in-aisle depth.
+                    {builderAisles * builderBins * 4} total pick faces (aisles × bays × 4 levels). Distance from dock is
+                    modeled in feet from cross-aisle travel plus in-aisle depth, with a level-access allowance (golden
+                    zone L2–L3 free; floor level and top level cost extra).
                   </p>
                 </div>
               )}
@@ -1024,7 +1039,7 @@ export default function Simulator({ user }) {
                       ? "Parsing…"
                       : layoutFileName
                       ? `Loaded: ${layoutFileName} (${layout?.length.toLocaleString()} locations)`
-                      : "CSV or Excel (.xlsx) with location_id, and optionally aisle, bin, distance_from_dock."}
+                      : "CSV or Excel (.xlsx) with location_id, and optionally aisle, bin, level, distance_from_dock (ft), max_weight, capacity, zone."}
                     <div style={{ marginTop: 10 }}>
                       <button className="btn" onClick={() => layoutFileRef.current?.click()} disabled={layoutParsing}>Choose file</button>
                       <input ref={layoutFileRef} type="file" accept=".csv,.xlsx,.xls" style={{ display: "none" }} onChange={handleLayoutUpload} />
@@ -1044,7 +1059,9 @@ export default function Simulator({ user }) {
               <div className="field-label">Optimization objectives</div>
               <p style={{ color: "var(--text-dim)", fontSize: 13, marginBottom: 12 }}>
                 The default (Simple) reproduces pure velocity-vs-distance slotting. Pick a preset for a
-                quick change, or fine-tune individual weights below.
+                quick change, or fine-tune individual weights below. Slotting rules are always enforced:
+                fast movers go to the golden zone (L2–L3, ergonomic height), heavy and bulky items stay low
+                (per-level weight/volume caps), and same-category SKUs cluster in nearby aisles.
               </p>
               <div className="option-row">
                 {Object.keys(WEIGHT_PRESETS).map((name) => (
@@ -1161,7 +1178,7 @@ export default function Simulator({ user }) {
                     {showAssumptions && (
                       <div className="num-row" style={{ gridTemplateColumns: "1fr 1fr 1fr 1fr", marginTop: 12 }}>
                         <div>
-                          <label className="field-label">Seconds / distance unit</label>
+                          <label className="field-label">Seconds per foot (round-trip walk)</label>
                           <input
                             className="num-input"
                             type="number"
@@ -1300,7 +1317,12 @@ export default function Simulator({ user }) {
                     </ResponsiveContainer>
                   </div>
                   <p style={{ color: "var(--text-dim)", fontSize: 11, marginTop: 4 }}>
-                    Cost = Σ (SKU order velocity × distance from dock). Lower is better — it's a standard proxy for aggregate picker travel.
+                    Cost = Σ (SKU picks/day × distance from dock in feet). Lower is better — it's a standard proxy for aggregate picker travel.
+                  </p>
+                  <p style={{ color: "var(--text-dim)", fontSize: 11, marginTop: 8, fontStyle: "italic" }}>
+                    About the data: the built-in catalog and layout are a realistic model of a standard fulfillment
+                    center (real product types, dimensions, and weights; 4-level racking; travel in feet) — not real
+                    data from any company. Upload your own order and layout files to run it on real data.
                   </p>
 
                   <div className="assignment-compare" style={{ marginTop: 20 }}>
@@ -1312,7 +1334,7 @@ export default function Simulator({ user }) {
                     <div className="field-label" style={{ marginBottom: 0 }}>
                       Assignment plan ({result.assignments.length.toLocaleString()} SKUs)
                     </div>
-                    <button className="btn" onClick={() => downloadAssignmentsCsv(result.assignments)}>
+                    <button className="btn" onClick={() => downloadAssignmentsCsv(result.assignments, effectiveSkus)}>
                       <Download size={13} /> Download CSV
                     </button>
                   </div>
@@ -1321,20 +1343,29 @@ export default function Simulator({ user }) {
                       <thead>
                         <tr>
                           <th>SKU</th>
-                          <th>Velocity</th>
+                          <th>Product</th>
+                          <th>Category</th>
+                          <th>ABC</th>
+                          <th>Picks / day</th>
                           <th>Location</th>
-                          <th>Distance</th>
+                          <th>Distance (ft)</th>
                         </tr>
                       </thead>
                       <tbody>
-                        {result.assignments.slice(0, 50).map((a) => (
-                          <tr key={a.sku}>
-                            <td>{a.sku}</td>
-                            <td>{a.velocity.toLocaleString()}</td>
-                            <td>{a.location}</td>
-                            <td>{a.distance}</td>
-                          </tr>
-                        ))}
+                        {result.assignments.slice(0, 50).map((a) => {
+                          const s = effectiveSkus.find((x) => x.id === a.sku);
+                          return (
+                            <tr key={a.sku}>
+                              <td>{a.sku}</td>
+                              <td>{s?.name || "—"}</td>
+                              <td>{s?.category || "—"}</td>
+                              <td>{s?.abcClass || "—"}</td>
+                              <td>{a.velocity.toLocaleString()}</td>
+                              <td>{a.location}</td>
+                              <td>{a.distance} ft</td>
+                            </tr>
+                          );
+                        })}
                       </tbody>
                     </table>
                   </div>

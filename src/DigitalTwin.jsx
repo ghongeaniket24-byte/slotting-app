@@ -7,8 +7,8 @@ import { storage } from "./storage.js";
 
 const API_URL = import.meta.env.VITE_SIMULATION_API_URL || "http://localhost:8787";
 
-const DEFAULT_SHIFT = { durationMinutes: 480, pickerCount: 4, pickerSpeed: 60, pickTimeSeconds: 20 };
-const DEFAULT_REPLENISHMENT = { forkliftCount: 2, initialStock: 40, triggerQuantity: 10, restockQuantity: 30, replenishTimeSeconds: 90, sourceDistance: 2 };
+const DEFAULT_SHIFT = { durationMinutes: 480, pickerCount: 4, pickerSpeed: 160, pickTimeSeconds: 20 };
+const DEFAULT_REPLENISHMENT = { forkliftCount: 2, initialStock: 40, triggerQuantity: 10, restockQuantity: 30, replenishTimeSeconds: 90, sourceDistance: 30 };
 const DEFAULT_ORDER_ARRIVAL = { totalOrders: 200, minItemsPerOrder: 1, maxItemsPerOrder: 3, randomSeed: 1 };
 
 const TERMS = [
@@ -146,7 +146,7 @@ export default function DigitalTwin() {
           <div className="num-row">
             {numField("Duration (minutes)", shift.durationMinutes, (v) => setShift((s) => ({ ...s, durationMinutes: v })), { min: 30 })}
             {numField("Pickers", shift.pickerCount, (v) => setShift((s) => ({ ...s, pickerCount: v })), { min: 1 })}
-            {numField("Picker speed (distance/min)", shift.pickerSpeed, (v) => setShift((s) => ({ ...s, pickerSpeed: v })), { min: 1 })}
+            {numField("Picker speed (ft/min)", shift.pickerSpeed, (v) => setShift((s) => ({ ...s, pickerSpeed: v })), { min: 1 })}
           </div>
           <div className="num-row" style={{ marginTop: 12 }}>
             {numField("Pick time (seconds)", shift.pickTimeSeconds, (v) => setShift((s) => ({ ...s, pickTimeSeconds: v })), { min: 1 })}
@@ -163,7 +163,7 @@ export default function DigitalTwin() {
           <div className="num-row" style={{ marginTop: 12 }}>
             {numField("Restock quantity", replenishment.restockQuantity, (v) => setReplenishment((r) => ({ ...r, restockQuantity: v })), { min: 1 })}
             {numField("Replenish time (seconds)", replenishment.replenishTimeSeconds, (v) => setReplenishment((r) => ({ ...r, replenishTimeSeconds: v })), { min: 1 })}
-            {numField("Source distance (dock)", replenishment.sourceDistance, (v) => setReplenishment((r) => ({ ...r, sourceDistance: v })), { min: 0 })}
+            {numField("Source distance (ft from dock)", replenishment.sourceDistance, (v) => setReplenishment((r) => ({ ...r, sourceDistance: v })), { min: 0 })}
           </div>
 
           <button className="btn btn-primary" onClick={runDigitalTwin} disabled={running} style={{ marginTop: 18 }}>

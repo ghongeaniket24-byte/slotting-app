@@ -23,8 +23,9 @@
 // cost is a weighted sum of normalized objective terms (see
 // weightedOptimization below). True global optimization of this class of
 // problem is NP-hard, so this greedy heuristic -- explainable per
-// decision, bounded by roughly min(skuCount, locationCount)^2 -- is the
-// standard practical approach, not a simplification of a "real" model.
+// decision, bounded by roughly min(skuCount, locationCount) x 300
+// candidate evaluations (see MAX_CANDIDATES) -- is the standard practical
+// approach, not a simplification of a "real" model.
 
 export function seededRandom(seed) {
   let s = seed;
@@ -200,15 +201,36 @@ function weightedOptimization(skus, locations, weights, affinity) {
   let maxAffinityCount = 1;
   for (const m of affinity.values()) for (const v of m.values()) if (v > maxAffinityCount) maxAffinityCount = v;
 
-  const remaining = [...locations];
+  // Candidate pruning (performance): the cost is dominated by travel
+  // distance, so the best location for a SKU is virtually always among the
+  // nearest eligible ones. Evaluating at most MAX_CANDIDATES eligible
+  // locations per SKU bounds the work to O(skus x MAX_CANDIDATES) instead
+  // of O(skus x locations) -- essential now that a 4-level rack quadruples
+  // the location count. `remaining` is kept sorted by distance so the scan
+  // is closest-first; 300 spans enough aisles for the congestion and
+  // affinity/category terms to matter. The Simple preset (distance only)
+  // is unaffected in practice because its optimum is the closest eligible
+  // location by construction.
+  const MAX_CANDIDATES = 300;
+  const remaining = [...locations].sort((a, b) => a.distance - b.distance);
   const aisleLoad = new Map();
   const placedByAisle = new Map(); // aisle -> Set<skuId>
+  const categoryByAisle = new Map(); // aisle -> Map<category, count> (family grouping)
   const assignments = [];
   // Tracked separately from simply running out of locations (which is
   // normal, expected truncation when there are more SKUs than locations,
   // same as before this pass) -- this only counts SKUs that had locations
   // available but none of them were constraint-eligible.
   let constraintExcludedCount = 0;
+
+  // Terms whose weight is 0 contribute exactly 0, so skip computing them
+  // (this is what keeps the Simple preset fast at Enterprise scale).
+  const useDistance = (weights.distance ?? 0) > 0;
+  const useLabor = (weights.laborTime ?? 0) > 0;
+  const useCongestion = (weights.congestion ?? 0) > 0;
+  const useReplenishment = (weights.replenishment ?? 0) > 0;
+  const useSpace = (weights.spaceFit ?? 0) > 0;
+  const useStability = (weights.slotStability ?? 0) > 0;
 
   for (const sku of prioritized) {
     if (remaining.length === 0) break;
@@ -218,37 +240,46 @@ function weightedOptimization(skus, locations, weights, affinity) {
     const handlingFactor = 1 + (weight / maxWeightVal) * 0.5;
     const skuAffinity = affinity.get(sku.id);
     const currentLoc = sku.currentLocation ? locationById.get(sku.currentLocation) : null;
+    const velocityShare = sku.velocity / maxVelocity;
+    const pickShare = pickFrequency / maxPickFrequency;
 
     let bestIdx = -1;
     let bestCost = Infinity;
-    for (let i = 0; i < remaining.length; i++) {
+    let evaluated = 0;
+    for (let i = 0; i < remaining.length && evaluated < MAX_CANDIDATES; i++) {
       const loc = remaining[i];
       if (!isEligible(sku, loc)) continue;
+      evaluated++;
 
-      const distanceTerm = (sku.velocity / maxVelocity) * (loc.distance / maxDistance);
-      const laborTerm = (pickFrequency / maxPickFrequency) * (loc.distance / maxDistance) * handlingFactor;
-      const congestionTerm = (aisleLoad.get(loc.aisle) || 0) / totalVelocity;
-      const replenishmentTerm = (pickFrequency / maxPickFrequency) * (loc.distance / maxDistance);
-      const spaceTerm = loc.capacity != null ? Math.max(0, (loc.capacity - volume) / loc.capacity) : 0;
-      const stabilityTerm =
-        currentLoc && currentLoc.id !== loc.id ? Math.abs(loc.distance - currentLoc.distance) / maxDistance : 0;
+      const distShare = loc.distance / maxDistance;
+      let cost = 0;
+      if (useDistance) cost += weights.distance * velocityShare * distShare;
+      if (useLabor) cost += weights.laborTime * pickShare * distShare * handlingFactor;
+      if (useCongestion) cost += weights.congestion * ((aisleLoad.get(loc.aisle) || 0) / totalVelocity);
+      if (useReplenishment) cost += weights.replenishment * pickShare * distShare;
+      if (useSpace && loc.capacity != null) {
+        cost += weights.spaceFit * Math.max(0, (loc.capacity - volume) / loc.capacity);
+      }
+      if (useStability && currentLoc && currentLoc.id !== loc.id) {
+        cost += weights.slotStability * (Math.abs(loc.distance - currentLoc.distance) / maxDistance);
+      }
 
-      let affinityTerm = 0;
+      // Turn-affinity: always-on when historical order data exists.
       if (skuAffinity) {
         const neighbors = placedByAisle.get(loc.aisle);
         if (neighbors) {
+          let affinityTerm = 0;
           for (const partnerId of neighbors) affinityTerm += (skuAffinity.get(partnerId) || 0) / maxAffinityCount;
+          cost -= 0.5 * affinityTerm;
         }
       }
 
-      const cost =
-        weights.distance * distanceTerm +
-        weights.laborTime * laborTerm +
-        weights.congestion * congestionTerm +
-        weights.replenishment * replenishmentTerm +
-        weights.spaceFit * spaceTerm +
-        weights.slotStability * stabilityTerm -
-        0.5 * affinityTerm; // affinity is always-on when historical order data exists, not a user-facing slider
+      // Family grouping: same-category SKUs already in this aisle pull
+      // this one toward them (max bonus 0.3, soft preference only).
+      if (sku.category != null) {
+        const catCount = categoryByAisle.get(loc.aisle)?.get(sku.category) || 0;
+        if (catCount > 0) cost -= 0.3 * (Math.min(catCount, 5) / 5);
+      }
 
       if (cost < bestCost) {
         bestCost = cost;
@@ -265,6 +296,11 @@ function weightedOptimization(skus, locations, weights, affinity) {
     aisleLoad.set(loc.aisle, (aisleLoad.get(loc.aisle) || 0) + sku.velocity);
     if (!placedByAisle.has(loc.aisle)) placedByAisle.set(loc.aisle, new Set());
     placedByAisle.get(loc.aisle).add(sku.id);
+    if (sku.category != null) {
+      if (!categoryByAisle.has(loc.aisle)) categoryByAisle.set(loc.aisle, new Map());
+      const m = categoryByAisle.get(loc.aisle);
+      m.set(sku.category, (m.get(sku.category) || 0) + 1);
+    }
     assignments.push({ sku: sku.id, velocity: sku.velocity, location: loc.id, distance: loc.distance });
   }
 
@@ -424,12 +460,17 @@ export function applyScenario(skus, locations, scenario) {
 // labor-hours to relocate, ~3 period payback" narrative. None of these
 // numbers are fabricated -- travel/labor reduction and SKUs-moved come
 // straight from result.metrics; the only new inputs are the physical/cost
-// assumptions needed to convert an abstract distance-time proxy into real
-// hours and dollars, which the model has no way to know on its own (the
-// warehouse's distance units aren't real feet/meters). These are exposed
+// assumptions needed to convert feet into real hours and dollars, which
+// the model has no way to know on its own (distance is in feet; the
+// walking pace and labor rate are assumptions). These are exposed
 // to the user as adjustable, not baked in as fact.
 export const DEFAULT_TRADEOFF_ASSUMPTIONS = {
-  secondsPerDistanceUnit: 1, // walking-speed proxy: how many seconds one unit of "distance" costs
+  // Distance is now real feet (see warehouseData.js). A picker walks ~2.7
+  // ft/s while picking (about 1.8 mph, slower than unloaded walking
+  // because of stops, scans, and carrying), and a pick is a round trip, so
+  // one foot of one-way distance costs ~2 / 2.7 = 0.74 s. The default
+  // 0.75 s/ft is that round-trip pace, exposed to the user as adjustable.
+  secondsPerDistanceUnit: 0.75, // seconds per foot of one-way distance (round trip at ~2.7 ft/s)
   periodLabel: "day", // what pickFrequency/velocity are counted per -- just relabels the output, no unit math
   laborCostPerHour: 25,
   hoursPerRelocation: 0.25, // pull + move + re-slot + record one SKU
