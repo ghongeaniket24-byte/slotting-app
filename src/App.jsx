@@ -1,10 +1,10 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { Mail, X, Send, AlertTriangle, Check } from "lucide-react";
 import { Analytics } from "@vercel/analytics/react";
 import { supabase } from "./supabaseClient.js";
 import { useAuth } from "./useAuth.js";
 import { useIsAdmin } from "./useIsAdmin.js";
-import { logPageView } from "./analyticsClient.js";
+import { logPageView, initClickTracking } from "./analyticsClient.js";
 import { AccountMenu } from "./AccountMenu.jsx";
 import Sidebar from "./Sidebar.jsx";
 import GettingStarted from "./GettingStarted.jsx";
@@ -89,8 +89,14 @@ export default function App() {
   const [page, setPage] = useState("getting-started");
   const [contactOpen, setContactOpen] = useState(false);
 
+  // Ref so the delegated click listener always sees the current user even
+  // though it is attached once on mount.
+  const userEmailRef = useRef(user?.email ?? null);
+  userEmailRef.current = user?.email ?? null;
+
   useEffect(() => {
     logPageView(window.location.pathname, user?.email);
+    initClickTracking(() => userEmailRef.current);
   }, []);
 
   useEffect(() => {

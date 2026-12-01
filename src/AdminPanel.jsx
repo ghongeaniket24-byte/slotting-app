@@ -1,5 +1,5 @@
 import { useState, useEffect } from "react";
-import { Users, Eye, Play, Trash2, UserPlus, AlertTriangle } from "lucide-react";
+import { Users, Eye, Play, MousePointerClick, Trash2, UserPlus, AlertTriangle } from "lucide-react";
 import { supabase } from "./supabaseClient.js";
 
 // Usage stats + admin add/remove management. Pure content, no page chrome --
@@ -27,15 +27,17 @@ export default function AdminPanel({ user }) {
   const [busy, setBusy] = useState(false);
 
   async function loadDashboard() {
-    const [pageViews, runs, uniqueUsers, adminRows] = await Promise.all([
+    const [pageViews, runs, clicks, uniqueUsers, adminRows] = await Promise.all([
       supabase.from("usage_events").select("*", { count: "exact", head: true }).eq("event_type", "page_view"),
       supabase.from("usage_events").select("*", { count: "exact", head: true }).eq("event_type", "simulation_run"),
+      supabase.from("usage_events").select("*", { count: "exact", head: true }).eq("event_type", "click"),
       supabase.rpc("admin_unique_user_count"),
       supabase.from("admin_emails").select("*").order("created_at", { ascending: true }),
     ]);
     setStats({
       pageViews: pageViews.count ?? 0,
       runs: runs.count ?? 0,
+      clicks: clicks.count ?? 0,
       uniqueUsers: Number(uniqueUsers.data ?? 0),
     });
     setAdmins(adminRows.data ?? []);
@@ -87,6 +89,7 @@ export default function AdminPanel({ user }) {
             <StatBox icon={<Eye size={16} />} label="Page views" value={stats.pageViews.toLocaleString()} />
             <StatBox icon={<Users size={16} />} label="Unique users" value={stats.uniqueUsers.toLocaleString()} />
             <StatBox icon={<Play size={16} />} label="Simulation runs" value={stats.runs.toLocaleString()} />
+            <StatBox icon={<MousePointerClick size={16} />} label="Clicks" value={stats.clicks.toLocaleString()} />
           </div>
         )}
       </div>
